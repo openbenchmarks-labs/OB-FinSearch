@@ -10,3 +10,4 @@ Offline tests for the harness. Run them all from the repo root with `.venv/bin/p
 - `test_runner.py` — Resume: `--retry-vendor-errors` re-queues only answers whose every search failed, after a backup.
 - `test_live_filings.py` — Live filings with a fake agent and judge: one search, one ask per tool, filing age on each row, and resume.
 - `test_live_lookup_requests.py` — Exa and Tako send different requests in live lookup; other tools do not.
+- `test_search_api.py` — Searches to one vendor host share one kept-open connection, opened before the first timed call.

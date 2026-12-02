@@ -12,6 +12,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -19,9 +20,35 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 REDACTED = "***REDACTED***"
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+# Connections kept open per vendor host: the most calls a run sends to one host at once (--single-concurrency,
+# 64 by default). requests keeps 10 by default and closes the rest after each call.
+POOL_SIZE = 64
+
+_SESSIONS: dict[str, requests.Session] = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def session_for(url: str) -> requests.Session:
+    """The kept-open session for the URL's host. Its first use opens the connection with an untimed HEAD request,
+    so a timed call pays no DNS, TCP or TLS setup."""
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(origin)
+        if session is None:
+            session = requests.Session()
+            session.mount("https://", HTTPAdapter(pool_maxsize=POOL_SIZE))
+            session.mount("http://", HTTPAdapter(pool_maxsize=POOL_SIZE))
+            try:
+                session.head(origin, timeout=10, allow_redirects=False)
+            except requests.RequestException:
+                pass
+            _SESSIONS[origin] = session
+    return session
 
 
 @dataclass
@@ -138,9 +165,10 @@ def _json_or_text(response: Any) -> Any:
 
 
 def send(req: HttpRequest, *, retries: int = 3,
-         request_fn: Callable[..., Any] = requests.request,
+         request_fn: Callable[..., Any] | None = None,
          sleep_fn: Callable[[float], None] = time.sleep) -> VendorCall:
     """Send with up to `retries` retries on 429/5xx and network errors (backoff 1, 2, 4 s)."""
+    request_fn = request_fn or session_for(req.url).request
     started = time.perf_counter()
     attempts: list[dict[str, Any]] = []
     payload: Any = None
