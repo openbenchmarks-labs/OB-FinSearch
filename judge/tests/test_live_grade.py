@@ -60,8 +60,8 @@ def test_plugged_close_source():
 
 
 def test_summary_reports_extraction_and_vendor_cost(tmp_path):
-    ex = {"_usage": {"input": 1_000_000, "cached_input": 0, "output": 100_000}}   # $4 + $2 at the Sol reference price
-    assert grade.extract_cost(ex) == 6.0 and grade.extract_cost({}) == 0.0
+    ex = {"_usage": {"input": 1_000_000, "cached_input": 0, "output": 100_000}}   # $5 + $3 at Sol's list price
+    assert grade.extract_cost(ex) == 8.0 and grade.extract_cost({}) == 0.0
     graded = [{"asset": "crypto", "vendor": "v", "offset_s": 5, "ticker": "XRP", "class": "target", "correct": True,
                "key_available": True, "latency_ms": 100, "extract_cost_usd": 6.0, "vendor_cost_usd": 0.5},
               {"asset": "crypto", "vendor": "v", "offset_s": 30, "ticker": "XRP", "class": "stale", "correct": False,

@@ -39,7 +39,7 @@ DEFAULT_REPEATS = 3
 
 # USD per million tokens: (uncached input, cached input, output). Used for the cost columns only.
 PRICES = {
-    "gpt-5.6-sol": (4.0, 0.2, 20.0),
+    "gpt-5.6-sol": (5.0, 0.5, 30.0),
     "gpt-5.6-luna": (0.2, 0.02, 1.2),
     "gpt-6-luna": (0.10, 0.01, 0.50),
     JUDGE_MODEL: (4.0, 4.0, 20.0),
