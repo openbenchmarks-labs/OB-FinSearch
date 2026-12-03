@@ -1,7 +1,7 @@
 tool: tinyfish
 live_limit:
-  per_minute: 30
-  concurrent: 2
+  per_minute: 25     # the API allows 30 a minute; the rest is room for retries
+  concurrent: 5
 setups:
   tinyfish:
     name: TinyFish

@@ -68,3 +68,15 @@ def test_summary_reports_extraction_and_vendor_cost(tmp_path):
                "key_available": True, "latency_ms": 100, "extract_cost_usd": 1.0, "vendor_cost_usd": 0.5}]
     text = grade.write_live_summary(tmp_path, graded).read_text()
     assert "| v | $7.00 | $1.00 | $8.00 |" in text and "| v | 100% | 0% | 50% |" in text
+
+
+@pytest.mark.parametrize("error_class, stays_wrong", [("local", False), ("account", False), ("rate_limit", False),
+                                                      ("vendor", True)])
+def test_failed_live_call_is_left_out_when_ours_and_wrong_when_the_vendors(tmp_path, error_class, stays_wrong):
+    base = {"asset": "equity", "vendor": "v", "offset_s": 5, "ticker": "X", "key_available": True, "latency_ms": 100}
+    graded = [base | {"status": "ok", "error_class": None, "class": "close", "correct": True},
+              base | {"status": "error", "error_class": error_class, "class": "none", "correct": False}]
+    text = grade.write_live_summary(tmp_path, graded).read_text()
+    assert ("| v | 50% | 50% |" if stays_wrong else "| v | 100% | 100% |") in text
+    counts = {c: int(c == error_class) for c in ("local", "account", "rate_limit", "vendor")}
+    assert "| v | " + " | ".join(str(counts[c]) for c in counts) + " |" in text
