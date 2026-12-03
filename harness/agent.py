@@ -275,7 +275,7 @@ def run_agent(
         run.turns += 1
         served = _get(response, "model")
         if served and served not in run.served_model:
-            run.served_model = sorted([*run.served_model, served])
+            run.served_model.append(served)
         usage = _get(response, "usage")
         if usage is not None:
             run.input_tokens += int(_get(usage, "input_tokens", 0) or 0)
