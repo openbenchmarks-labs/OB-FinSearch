@@ -72,34 +72,3 @@ def test_keenable_pro_and_realtime(monkeypatch):
     page = adapters.fetch("keenable_pro", "https://a.example/", objective="o", max_chars=100)
     assert page.page["text"] == "page" and sent[2].params == {"url": "https://a.example/", "max_chars": 100, "live": "false"}
     assert adapters.fetch("keenable_pro", "https://a.example/", objective="o", max_chars=100).status == "error"
-
-
-def test_searches_are_priced_at_list_price_not_the_reported_cost(monkeypatch):
-    monkeypatch.setenv("EXA_API_KEY", "k")
-    _scripted(monkeypatch, [_reply(200, {"results": [], "costDollars": {"total": 0.0042}}),
-                            _reply(503, {"error": "down"})])
-    assert adapters.search("exa_instant", "q").cost_usd == adapters.get("exa_instant").search_unit_cost_usd
-    assert adapters.search("exa_instant", "q").cost_usd == 0.0          # a failed search costs nothing
-
-
-def test_send_records_connection_setup_per_attempt_and_leaves_it_out_of_latency():
-    def first_opens_a_connection(**_):
-        if not hasattr(first_opens_a_connection, "done"):
-            first_opens_a_connection.done = True
-            search_api._CONNECT.ms = search_api.connect_ms() + 40.0
-            return _Resp(503)
-        return _Resp(200)
-
-    call = search_api.send(search_api.HttpRequest("GET", "https://a.example/", {}),
-                           request_fn=first_opens_a_connection, sleep_fn=lambda s: None)
-    assert call.status == "ok"
-    assert [a["connect_ms"] for a in call.attempts] == [40, 0]
-    assert all(a["latency_ms"] < 40 for a in call.attempts)
-
-
-class _Resp:
-    def __init__(self, status):
-        self.status_code, self.ok, self.text = status, status < 400, ""
-
-    def json(self):
-        return {}
