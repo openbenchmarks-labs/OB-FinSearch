@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", default="runs")
     p.add_argument("--resume", default="", help="run directory to continue")
     p.add_argument("--retry-vendor-errors", action="store_true",
-                   help="with --resume: run again the answers whose every search call failed (old rows backed up)")
+                   help="with --resume: run again the answers whose every search call failed on our side (local, account, rate limit; old rows backed up)")
     p.add_argument("--single-concurrency", type=int, default=64)
     p.add_argument("--multi-concurrency", type=int, default=32)
     p.add_argument("--no-warm-up", action="store_true", help="skip the untimed warm-up search per vendor")

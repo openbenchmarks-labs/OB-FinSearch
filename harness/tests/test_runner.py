@@ -7,13 +7,21 @@ def write(path, rows):
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def test_resume_retries_only_answers_whose_every_search_failed(tmp_path):
-    rows = [{"question_id": "a", "vendor": "x", "repeat": 0, "correct": True},
-            {"question_id": "b", "vendor": "x", "repeat": 0, "correct": False, "vendor_error": True}]
+def failed(qid, error):
+    return {"question_id": qid, "vendor": "x", "repeat": 0, "correct": False, "vendor_error": True,
+            "searches": [{"status": "error", "error": error}]}
+
+
+def test_resume_retries_only_answers_that_failed_on_our_side(tmp_path):
+    rows = [{"question_id": "a", "vendor": "x", "repeat": 0, "correct": True,
+             "searches": [{"status": "ok", "error": None}]},
+            failed("b", "HTTP 503 upstream unavailable"),       # the vendor's miss: kept
+            failed("c", "NewConnectionError: refused"),         # our network: run again
+            failed("d", "HTTP 429 slow down")]                  # our rate limit: run again
     write(tmp_path / "results.jsonl", rows)
-    assert done_runs(tmp_path) == {("a", "x", 0), ("b", "x", 0)}          # plain resume keeps both
-    assert done_runs(tmp_path, retry_vendor_errors=True) == {("a", "x", 0)}
+    assert done_runs(tmp_path) == {("a", "x", 0), ("b", "x", 0), ("c", "x", 0), ("d", "x", 0)}
+    assert done_runs(tmp_path, retry_vendor_errors=True) == {("a", "x", 0), ("b", "x", 0)}
     kept = [json.loads(line) for line in open(tmp_path / "results.jsonl")]
-    assert [r["question_id"] for r in kept] == ["a"]                       # the failed row is gone from the file
+    assert [r["question_id"] for r in kept] == ["a", "b"]               # the two our-side rows are gone from the file
     backups = list(tmp_path.glob("results.before_vendor_retry_*.jsonl"))
-    assert len(backups) == 1 and len(backups[0].read_text().splitlines()) == 2
+    assert len(backups) == 1 and len(backups[0].read_text().splitlines()) == 4
