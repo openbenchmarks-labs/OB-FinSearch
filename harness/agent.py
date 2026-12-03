@@ -91,6 +91,7 @@ class SearchRecord:
     total_ms: int = 0         # latency_ms plus failed attempts and retry backoff
     attempts: int = 1
     objective: str = ""       # objective search APIs only: the objective the model wrote; query is its search_query
+    raw_request: Any = None   # what was sent to the search API (method, url, body, params; keys redacted)
 
 
 @dataclass
@@ -134,6 +135,7 @@ class RunResult:
     output_tokens: int = 0
     reasoning_tokens: int = 0
     cached_input_tokens: int = 0
+    served_model: list[str] = field(default_factory=list)   # every distinct `model` the model API replied with
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -271,6 +273,9 @@ def run_agent(
         run.model_wait_ms += waited_ms
         turn_llm_ms = int((time.perf_counter() - t0) * 1000) - waited_ms
         run.turns += 1
+        served = _get(response, "model")
+        if served and served not in run.served_model:
+            run.served_model.append(served)
         usage = _get(response, "usage")
         if usage is not None:
             run.input_tokens += int(_get(usage, "input_tokens", 0) or 0)
@@ -310,7 +315,7 @@ def run_agent(
                 seen_urls.update(h["url"] for h in hits if str(h.get("url") or "").startswith(("http://", "https://")))
                 run.searches.append(SearchRecord(
                     len(run.searches) + 1, query, vc.status, latency, vc.cost_usd, hits, vc.error, vc.raw_response,
-                    total_ms=total, attempts=n_attempts, objective=objective,
+                    total_ms=total, attempts=n_attempts, objective=objective, raw_request=vc.raw_request,
                 ))
                 payload = {"results": [{"url": h["url"], "title": h["title"], "snippet": h["snippet"],
                                         **({"published": h["published"]} if h.get("published") else {})} for h in hits]}

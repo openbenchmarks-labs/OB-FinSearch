@@ -73,7 +73,7 @@ def judge(client: Any, q: dict[str, Any], candidate: str, model: str = JUDGE_MOD
         messages=[{"role": "user", "content": prompt}],
     )
     latency_ms = int((time.perf_counter() - t0) * 1000)
-    base = {"judge_model": model, "judge_ms": latency_ms,
+    base = {"judge_model": model, "judge_served_model": getattr(response, "model", None), "judge_ms": latency_ms,
             "judge_input_tokens": response.usage.input_tokens, "judge_output_tokens": response.usage.output_tokens}
     if response.stop_reason == "refusal":
         return base | {"correct": False, "reason": "judge refused", "judge_error": "refusal"}

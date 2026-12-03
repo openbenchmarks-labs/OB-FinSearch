@@ -2,7 +2,9 @@
 
 Stocks are asked for the official close of --date (16:00 New York time, 13:00 on half days). Coins are asked
 for the price at the --target minute (UTC). At target + each delay every item is sent once to every vendor;
-each row keeps its actual send time, so a late batch is graded by when it was really sent.
+each row keeps its actual send time, so a late batch is graded by when it was really sent. A failed call is sent
+again 1 s and then 3 s later (not for account errors: credits, spend cap); the row keeps the send time of the
+attempt it reports.
 
 Calls are paced per API key, not per setup: setups that share a key (the Exa types, the Parallel modes)
 share one budget, which is how the vendors enforce their limits. Each tool's pacing is `live_limit` in
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +30,7 @@ from . import adapters
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
-DEFAULT_OFFSETS = (60, 900, 3600)   # 1 min, 15 min, 1 h after the target
+DEFAULT_OFFSETS = (5, 300, 3600)   # 5 s, 5 min, 1 h after the target
 
 # NYSE / Nasdaq calendar. Other years: pass --close-time.
 HOLIDAYS = {date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25),
@@ -96,19 +99,35 @@ def limit_for(vendor: str) -> Limit:
         return _limits[key]
 
 
+LOCAL_ERRORS = ("NewConnectionError", "NameResolutionError", "getaddrinfo", "SSLError", "Too many open files")
+CREDIT_TEXT = ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add credits")
+
+
 def error_class(status: str, error: str | None) -> str | None:
-    """Why a call failed: local (this host or network), account (credits, spend cap), rate_limit, vendor."""
+    """Why a call failed: local (this host or network), account (credits, spend cap), rate_limit, vendor.
+
+    An HTTP status decides first: 401, 402, 433 or credit text are account, 429 is rate_limit, any other is vendor.
+    Without one, only a connection that could not be opened (DNS, TLS, refused, our open-file limit) is local;
+    a reset, an aborted connection or a timeout is the vendor's."""
     if status == "ok":
         return None
     e = str(error or "")
-    if any(k in e for k in ("Too many open files", "ConnectionError", "SSLError", "NewConnectionError")):
+    if m := re.match(r"HTTP (\d{3})", e):
+        code = int(m.group(1))
+        if code in (401, 402, 433) or any(k in e for k in CREDIT_TEXT):
+            return "account"
+        return "rate_limit" if code == 429 else "vendor"
+    if any(k in e for k in LOCAL_ERRORS):
         return "local"
-    if any(k in e for k in ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add credits")) \
-            or e.startswith(("HTTP 401", "HTTP 402", "HTTP 433")):
+    if any(k in e for k in CREDIT_TEXT):
         return "account"
-    if e.startswith("HTTP 429"):
-        return "rate_limit"
     return "vendor"
+
+
+# Failures on our side (this host or network, our credits or spend cap, our rate limit): the answer is left out of
+# accuracy and counted by class. A "vendor" failure (5xx, timeout, reset, other 4xx) is the vendor's miss: wrong.
+OURS = frozenset({"local", "account", "rate_limit"})
+ERROR_CLASSES = ("local", "account", "rate_limit", "vendor")   # every value error_class returns, in table order
 
 
 def close_time(d: date, override: str = "") -> datetime:
@@ -133,7 +152,23 @@ def query_for(item: dict, template: str, when_day: str, when_min: datetime) -> s
     return t.format(name=item["name"], ticker=item["ticker"], date=date_text(when_min), time=f"{when_min:%H:%M} UTC")
 
 
+RETRY_WAITS_S = (1, 3)   # a failed call (vendor error, rate limit, our network) is sent again after these waits
+
+
 def _call(vendor: str, query: str, base: dict) -> dict:
+    """One search, retried on transient failures; account errors are not retried. "attempts" and
+    "earlier_errors" record the retries."""
+    earlier: list[str] = []
+    for attempt in range(len(RETRY_WAITS_S) + 1):
+        row = _call_once(vendor, query, base)
+        if row["status"] == "ok" or row["error_class"] == "account" or attempt == len(RETRY_WAITS_S):
+            break
+        earlier.append(f"{row['error_class']}: {row['error']}"[:200])
+        time.sleep(RETRY_WAITS_S[attempt])
+    return row | {"attempts": attempt + 1, "earlier_errors": earlier}
+
+
+def _call_once(vendor: str, query: str, base: dict) -> dict:
     lim = limit_for(vendor)
     lim.acquire()
     try:
@@ -148,7 +183,8 @@ def _call(vendor: str, query: str, base: dict) -> dict:
         lim.release()
     return base | {"vendor": vendor, "query": query, "t_sent": sent, "t_received": recv,
                    "latency_ms": round((recv - sent) * 1000), "status": status, "error": error,
-                   "error_class": error_class(status, error), "vendor_cost_usd": cost, "hits": hits}
+                   "error_class": error_class(status, error), "vendor_cost_usd": cost, "n_hits": len(hits),
+                   "hits": hits}
 
 
 def collect(items: list[dict], vendor_keys: list[str], *, out_dir: Path, trade_date: date, target: datetime | None,

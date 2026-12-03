@@ -2,7 +2,8 @@
 
 Extraction: GPT-5.6 Sol (medium effort) reads only that call's results and replies in a strict JSON schema
 with the price it would report, the time the results attach to it, and the source. The value may be null,
-so the model is never forced to invent a price.
+so the model is never forced to invent a price. A call is tried 5 times (waits 3, 6, 12, 24 s); if every try fails
+the row keeps {"_error": ...}, grades as no answer, and is extracted again on the next `live-grade`.
 
 Classes, checked in this order:
   stocks   close (within max(0.02%, $0.01) of the official close), wrong_currency, prior_close, other, none
@@ -10,7 +11,9 @@ Classes, checked in this order:
            buffer by coin size), current (inside the range of the minute it was sent in instead),
            stale (inside an earlier minute's range, up to 4 hours before sending), other, none
 Answer keys come from the sources in live_answer_keys.py, never from a search API.
-Accuracy is the share of answers in class close / target.
+Accuracy is the share of answers in class close / target. A call that failed on our side (error class local,
+account or rate_limit, harness/live_collect.py) is left out of accuracy and counted by class; a vendor failure
+counts as wrong.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from harness import config
+from harness.live_collect import ERROR_CLASSES, OURS
 from harness.model_client import agent_client
 
 from .live_answer_keys import CloseSource, CoinSource, KeyNotAvailable
@@ -66,14 +70,15 @@ def results_text(hits: list[dict], limit: int = 60000) -> str:
     return text[:limit]
 
 
-def extract(llm, r: dict, cfg: dict, tries: int = 3) -> dict:
+def extract(llm, r: dict, cfg: dict, tries: int = 5) -> dict:
     if r["asset"] == "equity":
         prompt = EXTRACT_PROMPTS["equity"].format(query=r["query"], name=r["name"], ticker=r["ticker"],
                                                   when=cfg["when_day"], results=results_text(r["hits"]))
     else:
         prompt = EXTRACT_PROMPTS["crypto"].format(query=r["query"], name=r["name"], when=cfg["when_minute"],
                                                   results=results_text(r["hits"]))
-    for _ in range(tries):
+    error = ""
+    for attempt in range(tries):
         try:
             resp = llm.responses.create(
                 model=EXTRACT_MODEL, reasoning={"effort": EXTRACT_EFFORT}, store=False, max_output_tokens=4000,
@@ -85,9 +90,12 @@ def extract(llm, r: dict, cfg: dict, tries: int = 3) -> dict:
             out["_usage"] = {"input": getattr(u, "input_tokens", None), "output": getattr(u, "output_tokens", None),
                              "cached_input": getattr(getattr(u, "input_tokens_details", None), "cached_tokens", None)}
             return out
-        except Exception:  # noqa: BLE001 - network errors, truncated output; counted as no answer after 3 tries
-            time.sleep(3)
-    return {}
+        except Exception as exc:  # noqa: BLE001 - network errors, truncated output
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            if attempt < tries - 1:
+                time.sleep(3 * 2 ** attempt)
+    print(f"extraction failed after {tries} tries: {error}", flush=True)
+    return {"_error": error}
 
 
 def extract_cost(ex: dict) -> float:
@@ -184,7 +192,7 @@ def grade(run_dir: Path, assets: tuple[str, ...] = ("equity", "crypto"), close_s
     if not rows:
         raise SystemExit(f"no {'/'.join(assets)} rows in {run_dir}")
     llm = agent_client()
-    todo = [r for r in rows if "extracted" not in r]
+    todo = [r for r in rows if "extracted" not in r or (r["extracted"] or {}).get("_error")]   # failed ones again
     print(f"extracting {len(todo)} answers with {EXTRACT_MODEL} ...", flush=True)
     with ThreadPoolExecutor(32) as pool:
         for r, ex in zip(todo, pool.map(lambda r: extract(llm, r, cfg) if r["status"] == "ok" else {}, todo)):
@@ -239,8 +247,9 @@ def _save_extractions(run_dir: Path, rows: list[dict]) -> None:
 def write_live_summary(run_dir: Path, graded: list[dict]) -> Path:
     lines = [f"# Live lookup run {run_dir.name}", ""]
     for asset in ("equity", "crypto"):
-        g = [x for x in graded if x["asset"] == asset and x["key_available"]]
-        if not g:
+        keyed = [x for x in graded if x["asset"] == asset and x["key_available"]]
+        g = [x for x in keyed if x.get("error_class") not in OURS]   # our failures are left out, counted below
+        if not keyed:
             continue
         hit_class = "close" if asset == "equity" else "target"
         offsets = sorted({x["offset_s"] for x in g})
@@ -265,6 +274,14 @@ def write_live_summary(run_dir: Path, graded: list[dict]) -> Path:
             lines.append(f"| {v} | " + " | ".join(str(classes.get((v, c), 0)) for c in names) + " |")
         lat = {v: statistics.median([x["latency_ms"] for x in g if x["vendor"] == v]) for v in vendors}
         lines += ["", "Median latency (ms): " + ", ".join(f"{v} {lat[v]:.0f}" for v in vendors), ""]
+        errs = Counter((x["vendor"], x["error_class"]) for x in keyed if x.get("error_class"))
+        if errs:
+            names = ERROR_CLASSES
+            lines += [("Failed calls by cause: local, account and rate_limit are ours and left out above; vendor "
+                       "counts as wrong."), "", "| Vendor | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
+            for v in sorted({v for v, _ in errs}):
+                lines.append(f"| {v} | " + " | ".join(str(errs.get((v, c), 0)) for c in names) + " |")
+            lines.append("")
     missing = sorted({x["ticker"] for x in graded if not x["key_available"]})
     if missing:
         lines += [f"No answer key for {', '.join(missing)} (left out above).", ""]

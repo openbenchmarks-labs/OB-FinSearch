@@ -3,20 +3,31 @@
 Per (task, vendor): accuracy is the mean over repeats of each repeat's accuracy, sd the sample standard
 deviation across repeats, ci the 95% normal interval over all graded runs, flip the share of questions whose
 verdict differs between repeats. Rows whose judge call failed are left out (re-grade them with `rejudge`),
-not counted wrong. An answer whose every search call failed counts as wrong (run it again with
-`finsearch run --resume <dir> --retry-vendor-errors`), except in live filings, where a day can't be re-run: there
-it is left out and counted per vendor. Rows that carry age_s (live filings) also get accuracy per vendor by filing age.
+not counted wrong. An answer whose every search call failed is classed by its last failed call
+(harness/live_collect.py error_class): a failure on our side (local, account, rate_limit) is left out of accuracy;
+a vendor failure (5xx, timeout, reset, other 4xx) counts as wrong. Both are counted per cell in errors_by_class;
+`finsearch run --resume <dir> --retry-vendor-errors` runs them again. Rows that carry age_s (live filings) also get
+accuracy per vendor by filing age.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
-LIVE_FILINGS = "live-filings"   # harness/live_filings.py TASK
+from harness.live_collect import ERROR_CLASSES, OURS, error_class
+
 AGE_BANDS = ((0, 7200, "under 2 h"), (7200, 21600, "2 to 6 h"), (21600, None, "6 h and over"))   # seconds
+
+
+def answer_error_class(row: dict) -> str | None:
+    """The class of the last failed search when every search of the answer failed; None otherwise."""
+    searches = row.get("searches") or []
+    if searches and all(s.get("status") != "ok" for s in searches):
+        return error_class("error", searches[-1].get("error"))
+    return None
 
 
 def age_band(age_s: float) -> str:
@@ -32,14 +43,25 @@ def _mean_sd(xs: list[float]) -> tuple[float, float]:
 def compute_summary(rows: list[dict]) -> dict:
     acc: dict = defaultdict(lambda: defaultdict(list))
     per_q: dict = defaultdict(list)
-    graded = [r for r in rows if not r.get("judge_error") and not (r.get("vendor_error") and r["task"] == LIVE_FILINGS)]
+    errs: dict = defaultdict(Counter)
+    for r in rows:
+        cls = answer_error_class(r)
+        if cls:
+            for task in (r["task"], "all"):
+                errs[(task, r["vendor"])][cls] += 1
+    graded = [r for r in rows if not r.get("judge_error") and answer_error_class(r) not in OURS]
     for r in graded:
-        correct = bool(r["correct"]) and not r.get("vendor_error")
         for task in (r["task"], "all"):
-            acc[(task, r["vendor"])][r.get("repeat", 0)].append(correct)
-        per_q[(r["task"], r["vendor"], r["question_id"])].append(correct)
+            acc[(task, r["vendor"])][r.get("repeat", 0)].append(_correct(r))
+        per_q[(r["task"], r["vendor"], r["question_id"])].append(_correct(r))
     cells = []
-    for (task, vendor), reps in sorted(acc.items()):
+    for task, vendor in sorted(acc.keys() | errs.keys()):
+        reps = acc.get((task, vendor), {})
+        e = {c: errs[(task, vendor)][c] for c in ERROR_CLASSES}
+        if not reps:   # every answer of the cell failed on our side: no accuracy
+            cells.append({"task": task, "vendor": vendor, "questions": 0, "repeats": 0, "accuracy": None, "sd": None,
+                          "ci": None, "flip": None, "n_runs": 0, "errors_by_class": e})
+            continue
         per_rep = [sum(v) / len(v) for v in reps.values()]
         m, sd = _mean_sd(per_rep)
         n_runs = sum(len(v) for v in reps.values())
@@ -48,11 +70,12 @@ def compute_summary(rows: list[dict]) -> dict:
         multi = [v for v in qs if len(v) > 1]
         flip = sum(1 for v in multi if len(set(v)) > 1) / max(1, len(multi))
         cells.append({"task": task, "vendor": vendor, "questions": max(len(v) for v in reps.values()),
-                      "repeats": len(reps), "accuracy": m, "sd": sd, "ci": ci, "flip": flip, "n_runs": n_runs})
+                      "repeats": len(reps), "accuracy": m, "sd": sd, "ci": ci, "flip": flip, "n_runs": n_runs,
+                      "errors_by_class": e})
     by_age: dict = defaultdict(list)
     for r in graded:
         if r.get("age_s") is not None:
-            by_age[(r["vendor"], age_band(r["age_s"]))].append(r["correct"])
+            by_age[(r["vendor"], age_band(r["age_s"]))].append(_correct(r))
     order = [label for *_, label in AGE_BANDS]
     age = [{"vendor": v, "band": b, "accuracy": sum(x) / len(x), "n": len(x)}
            for (v, b), x in sorted(by_age.items(), key=lambda kv: (kv[0][0], order.index(kv[0][1])))]
@@ -63,7 +86,13 @@ def compute_summary(rows: list[dict]) -> dict:
         cost[(r["vendor"], "vendor_api")] += r.get("vendor_cost_usd", 0) or 0
     return {"cells": cells, "age": age, "cost": dict(cost), "usage": usage_summary(rows), "n_rows": len(rows),
             "n_graded": len(graded), "judge_errors": sum(1 for r in rows if r.get("judge_error")),
-            "vendor_errors": sum(1 for r in rows if r.get("vendor_error"))}
+            "vendor_errors": sum(1 for r in rows if answer_error_class(r)),
+            "left_out_ours": sum(1 for r in rows if answer_error_class(r) in OURS)}
+
+
+def _correct(r: dict) -> bool:
+    """The verdict that counts: an answer whose every search failed is wrong, whatever the judge said."""
+    return bool(r["correct"]) and not answer_error_class(r)
 
 
 def _pct(xs: list[float], q: float) -> float | None:
@@ -83,7 +112,7 @@ def usage_summary(rows: list[dict]) -> list[dict]:
         ok_ms = [c["latency_ms"] for c in calls if c.get("status") == "ok"]
         walls = [r["wall_ms"] for r in rs if r.get("wall_ms")]
         out.append({
-            "vendor": vendor, "answers": len(rs), "vendor_errors": sum(1 for r in rs if r.get("vendor_error")),
+            "vendor": vendor, "answers": len(rs), "vendor_errors": sum(1 for r in rs if answer_error_class(r)),
             "searches_per_answer": len(calls) / len(rs), "search_calls": len(calls),
             "failed_calls": sum(1 for c in calls if c.get("status") != "ok"),
             "search_ms_median": _pct(ok_ms, 0.5), "search_ms_p95": _pct(ok_ms, 0.95),
@@ -102,7 +131,8 @@ def usage_lines(usage: list[dict]) -> list[str]:
     lines = ["", "## Search calls, latency and tokens", "",
              "Search latency is per call, for the attempt that returned; failed attempts and backoff are in Retry s. "
              "Wall time is model time plus, per turn, the slowest search, without rate-limit backoff. "
-             "Answers whose every search failed are left out of accuracy.", "",
+             "Answers whose every search failed are left out of accuracy when the failure was on our side "
+             "(local, account, rate limit) and count as wrong when it was the vendor's.", "",
              "| Vendor | Answers | Every search failed | Searches / answer | Failed calls | Search ms median | Search ms p95 | "
              "Retry s | Wall s median | Input tok | Cached tok | Output tok | Reasoning tok | Judge in tok | Judge out tok |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -127,12 +157,18 @@ def write_summary(out_dir: Path) -> Path:
     s = compute_summary(read_rows(out_dir))
     lines = ["# Finance search run", "", f"Run directory: `{out_dir}`", "",
              "Accuracy is the mean over repeats; SD is across repeats; the 95% CI uses all graded runs. "
-             "Flip rate is the share of questions with different verdicts across repeats.", "",
-             "| Task | Vendor | Questions | Repeats | Accuracy | SD | 95% CI | Flip rate |",
-             "|---|---|---|---|---|---|---|---|"]
+             "Flip rate is the share of questions with different verdicts across repeats. Every search failed counts "
+             "answers by the cause of the last failed call: local / account / rate limit (left out of accuracy) / "
+             "vendor (counted wrong).", "",
+             "| Task | Vendor | Questions | Repeats | Accuracy | SD | 95% CI | Flip rate | Every search failed |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for c in s["cells"]:
+        failed = " / ".join(str(c["errors_by_class"][k]) for k in ERROR_CLASSES)
+        if c["accuracy"] is None:
+            lines.append(f"| {c['task']} | {c['vendor']} | 0 | 0 | - | - | - | - | {failed} |")
+            continue
         lines.append(f"| {c['task']} | {c['vendor']} | {c['questions']} | {c['repeats']} | {c['accuracy']:.1%} | "
-                     f"{c['sd'] * 100:.1f} pts | ±{c['ci'] * 100:.1f} pts | {c['flip']:.0%} |")
+                     f"{c['sd'] * 100:.1f} pts | ±{c['ci'] * 100:.1f} pts | {c['flip']:.0%} | {failed} |")
     if s["age"]:
         lines += ["", "## Accuracy by filing age", "", "| Vendor | Filing age | Answers | Accuracy |", "|---|---|---|---|"]
         lines += [f"| {a['vendor']} | {a['band']} | {a['n']} | {a['accuracy']:.1%} |" for a in s["age"]]
@@ -142,9 +178,9 @@ def write_summary(out_dir: Path) -> Path:
         lines.append(f"| {v} | ${parts[0]:.2f} | ${parts[1]:.2f} | ${parts[2]:.2f} | ${sum(parts):.2f} |")
     lines += usage_lines(s["usage"])
     lines += ["", f"Runs: {s['n_rows']}; graded: {s['n_graded']}; judge errors (left out of accuracy, "
-                  f"re-grade with `finsearch rejudge`): {s['judge_errors']}; answers whose every search failed "
-                  f"(counted wrong, left out in live filings; re-run with `--resume <dir> --retry-vendor-errors`): "
-                  f"{s['vendor_errors']}"]
+                  f"re-grade with `finsearch rejudge`): {s['judge_errors']}; answers whose every search failed: "
+                  f"{s['vendor_errors']}, of which {s['left_out_ours']} on our side (left out of accuracy) and the "
+                  f"rest the vendor's (counted wrong); re-run them with `--resume <dir> --retry-vendor-errors`"]
     path = out_dir / "summary.md"
     path.write_text("\n".join(lines) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(

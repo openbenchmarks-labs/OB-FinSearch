@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from judge.board_summary import compute_summary
 
 
@@ -50,9 +52,36 @@ def test_answers_whose_every_search_failed_count_as_wrong():
     assert u["input_tokens"] == 15 and u["wall_ms_median"] == 2000
 
 
-def test_live_filings_vendor_errors_are_left_out():
-    rows = [row("a", "x", 0, True, task="live-filings", age_s=600),
-            row("b", "x", 0, False, task="live-filings", age_s=600, vendor_error=True)]
+# (error of the last failed search, its class, whether the answer stays in accuracy as wrong)
+POOL = "HTTPSConnectionPool(host='api.example.com', port=443)"
+FAILURES = [((f"ConnectionError: {POOL}: Max retries exceeded (Caused by NewConnectionError('Failed to establish "
+              "a new connection'))"), "local", False),
+            ((f"ConnectionError: {POOL}: Max retries exceeded (Caused by NameResolutionError(\"Failed to resolve "
+              "'api.example.com'\"))"), "local", False),
+            ("HTTP 429: {'error': {'code': 'insufficient_quota'}}", "account", False),
+            ("gaierror: [Errno 8] getaddrinfo failed", "local", False),
+            (f"SSLError: {POOL}: Max retries exceeded (Caused by SSLError('certificate verify failed'))", "local", False),
+            ("OSError: [Errno 24] Too many open files", "local", False),
+            ("HTTP 401: invalid api key", "account", False),
+            ("HTTP 402: out of credits", "account", False),
+            ("HTTP 433: add credits to continue", "account", False),
+            ("HTTP 429: too many requests", "rate_limit", False),
+            ("HTTP 503: service unavailable", "vendor", True),
+            ("HTTP 502: {'error': 'upstream ConnectionError'}", "vendor", True),
+            ("ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection'))", "vendor", True),
+            ("ConnectionError: ('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))", "vendor", True),
+            (f"ReadTimeout: {POOL}: Read timed out. (read timeout=60)", "vendor", True)]
+
+
+@pytest.mark.parametrize("task", ["historical-lookup", "multi-hop-lookup", "live-filings"])
+@pytest.mark.parametrize("error, cls, counted_wrong", FAILURES)
+def test_every_search_failed_is_left_out_when_ours_and_wrong_when_the_vendors(task, error, cls, counted_wrong):
+    ok = [{"status": "ok", "latency_ms": 100}]
+    failed = [{"status": "error", "error": "HTTP 500: first try"}, {"status": "error", "error": error}]
+    rows = [row("a", "x", 0, True, task=task, searches=ok, age_s=600),
+            row("b", "x", 0, True, task=task, searches=failed, vendor_error=True, age_s=600)]
     s = compute_summary(rows)
-    cell = next(c for c in s["cells"] if c["task"] == "live-filings")
-    assert cell["accuracy"] == 1.0 and s["n_graded"] == 1 and s["vendor_errors"] == 1
+    cell = next(c for c in s["cells"] if c["task"] == task)
+    assert cell["accuracy"] == (0.5 if counted_wrong else 1.0)
+    assert cell["errors_by_class"] == {k: int(k == cls) for k in ("local", "account", "rate_limit", "vendor")}
+    assert s["n_graded"] == (2 if counted_wrong else 1)
