@@ -79,6 +79,6 @@ def judge(client: Any, q: dict[str, Any], candidate: str, model: str = JUDGE_MOD
         return base | {"correct": False, "reason": "judge refused", "judge_error": "refusal"}
     text = "".join(b.text for b in response.content if b.type == "text")
     verdict = parse_judge_payload(text)
-    if "correct" not in verdict:
+    if not isinstance(verdict.get("correct"), bool):
         return base | {"correct": False, "reason": f"unparseable judge output: {text[:200]}", "judge_error": "parse"}
-    return base | {"correct": bool(verdict["correct"]), "reason": str(verdict.get("reason", ""))}
+    return base | {"correct": verdict["correct"], "reason": str(verdict.get("reason", ""))}
