@@ -225,7 +225,8 @@ def grade(run_dir: Path, assets: tuple[str, ...] = ("equity", "crypto"), close_s
                               cfg["close"] if asset == "equity" else cfg["target"]).timestamp(), 2),
                              "stated_time": ex.get("stated_time"), "price_type": ex.get("price_type"),
                              "source_url": ex.get("source_url"), "vendor_cost_usd": r.get("vendor_cost_usd") or 0.0,
-                             "extract_cost_usd": extract_cost(ex)} | g)
+                             "extract_cost_usd": extract_cost(ex),
+                             "error_class": r.get("error_class") or ("extraction" if ex.get("_error") else None)} | g)
     if not graded:
         raise SystemExit("nothing graded yet")
     (run_dir / "graded.jsonl").write_text("".join(json.dumps(g, default=str) + "\n" for g in graded))
@@ -276,9 +277,9 @@ def write_live_summary(run_dir: Path, graded: list[dict]) -> Path:
         lines += ["", "Median latency (ms): " + ", ".join(f"{v} {lat[v]:.0f}" for v in vendors), ""]
         errs = Counter((x["vendor"], x["error_class"]) for x in keyed if x.get("error_class"))
         if errs:
-            names = ERROR_CLASSES
-            lines += [("Failed calls by cause: local, account and rate_limit are ours and left out above; vendor "
-                       "counts as wrong."), "", "| Vendor | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
+            names = (*ERROR_CLASSES, "extraction")
+            lines += [("Failed calls by cause: local, account, rate_limit and extraction are ours and left out above; "
+                       "vendor counts as wrong."), "", "| Vendor | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
             for v in sorted({v for v, _ in errs}):
                 lines.append(f"| {v} | " + " | ".join(str(errs.get((v, c), 0)) for c in names) + " |")
             lines.append("")

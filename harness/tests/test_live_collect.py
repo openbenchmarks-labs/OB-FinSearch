@@ -32,3 +32,14 @@ def test_2027_calendar():
             raise AssertionError(f"expected SystemExit for {holiday}")
         except SystemExit:
             pass
+
+
+def test_exception_in_our_code_is_classed_local_not_the_vendors(monkeypatch):
+    from harness import adapters
+
+    def broken(*_a, **_k):
+        raise RuntimeError("adapter bug")
+
+    monkeypatch.setattr(adapters, "search", broken)
+    row = collect._call_once("exa_lite", "q", {})
+    assert row["status"] == "error" and row["error"].startswith("our code: ") and row["error_class"] == "local"

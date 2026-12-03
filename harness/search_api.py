@@ -317,7 +317,7 @@ class Adapter:
             req = self.search_request(query, max_results, objective=objective)
         else:
             req = self.search_request(query, max_results)
-        call = send(req)
+        call = send(req, retries=0) if live else send(req)   # a live call is one attempt; _call records each retry
         if call.status == "ok":
             payload = call.raw_response if isinstance(call.raw_response, dict) else {}
             call.hits = self.live_parse_hits(payload, max_results) if live else self.parse_hits(payload, max_results)

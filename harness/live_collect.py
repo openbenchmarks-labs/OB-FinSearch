@@ -105,6 +105,7 @@ def limit_for(vendor: str) -> Limit:
 
 LOCAL_ERRORS = ("NewConnectionError", "NameResolutionError", "getaddrinfo", "SSLError", "Too many open files")
 CREDIT_TEXT = ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add credits")
+OUR_CODE = "our code: "   # prefix on an exception raised in our own code, not by the vendor's reply
 
 
 def error_class(status: str, error: str | None) -> str | None:
@@ -115,6 +116,8 @@ def error_class(status: str, error: str | None) -> str | None:
     a reset, an aborted connection or a timeout is the vendor's."""
     if status == "ok":
         return None
+    if str(error or "").startswith(OUR_CODE):
+        return "local"
     e = str(error or "")
     if m := re.match(r"HTTP (\d{3})", e):
         code = int(m.group(1))
@@ -130,7 +133,7 @@ def error_class(status: str, error: str | None) -> str | None:
 
 # Failures on our side (this host or network, our credits or spend cap, our rate limit): the answer is left out of
 # accuracy and counted by class. A "vendor" failure (5xx, timeout, reset, other 4xx) is the vendor's miss: wrong.
-OURS = frozenset({"local", "account", "rate_limit"})
+OURS = frozenset({"local", "account", "rate_limit", "extraction"})
 ERROR_CLASSES = ("local", "account", "rate_limit", "vendor")   # every value error_class returns, in table order
 
 
@@ -181,7 +184,7 @@ def _call_once(vendor: str, query: str, base: dict) -> dict:
             vc = adapters.search(vendor, query, max_results=10, live=True)   # live hooks: Tako data cards, Exa live crawl
             status, error, hits, cost = vc.status, vc.error, vc.hits or [], vc.cost_usd
         except Exception as exc:  # noqa: BLE001
-            status, error, hits, cost = "error", str(exc)[:300], [], None
+            status, error, hits, cost = "error", OUR_CODE + str(exc)[:300], [], None
         recv = time.time()
     finally:
         lim.release()

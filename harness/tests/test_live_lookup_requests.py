@@ -27,6 +27,19 @@ def test_tako_live_request_adds_data_source_and_cards_come_first():
     assert "1.361" in live[0]["snippet"] and "cannot be fetched" in live[0]["snippet"]
 
 
+def test_live_search_is_one_attempt_so_retries_stay_visible(monkeypatch):
+    kwargs = []
+
+    def fake_send(req, **kw):
+        kwargs.append(kw)
+        return search_api.VendorCall("ok", 1, {}, {"results": []}, None)
+
+    monkeypatch.setattr(search_api, "send", fake_send)
+    adapters.search("exa_lite", "ETH price", max_results=5, live=True)
+    adapters.search("exa_lite", "ETH price", max_results=5)
+    assert kwargs == [{"retries": 0}, {}]
+
+
 def test_other_adapters_are_unchanged_in_live_mode():
     class Acme(search_api.Adapter):
         key, provider, env_keys = "acme_test", "Acme", ()
