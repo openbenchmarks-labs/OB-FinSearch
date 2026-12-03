@@ -32,6 +32,15 @@ def check_env(vendor_keys: list[str]) -> None:
         raise SystemExit(f"missing environment variables: {', '.join(missing)} (see .env.example)")
 
 
+def warm_up(vendor_keys: list[str]) -> None:
+    """One untimed search per vendor before a run, so each host's connection is open before the first timed call.
+    Failures are printed, not raised: timed calls leave connection setup out either way."""
+    for v in vendor_keys:
+        call = adapters.search(v, config.WARM_UP_QUERY, max_results=1)
+        if call.status != "ok":
+            print(f"warm-up {v}: {call.error or call.status}"[:300])
+
+
 def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str, str, int]]:
     """(question, vendor, repeat) already in results.jsonl. With retry_vendor_errors, rows whose every search call
     failed are dropped from the file first (after a backup), so they run again."""
@@ -50,7 +59,7 @@ def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str
 
 def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats: int, mode: str, today: str,
         data_label: str, single_concurrency: int = 64, multi_concurrency: int = 32,
-        retry_vendor_errors: bool = False) -> Path:
+        retry_vendor_errors: bool = False, warm: bool = True) -> Path:
     setup = config.class_setup(mode)
     manifest_path = out_dir / "manifest.json"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +86,8 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats
 
     model_client, grader = agent_client(), judge_client()
     lock = threading.Lock()
+    if jobs and warm:
+        warm_up(sorted({job[1] for job in jobs}))
 
     def work(job):
         q, vendor, rep = job

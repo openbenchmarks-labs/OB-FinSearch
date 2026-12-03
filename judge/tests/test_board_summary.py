@@ -85,3 +85,17 @@ def test_every_search_failed_is_left_out_when_ours_and_wrong_when_the_vendors(ta
     assert cell["accuracy"] == (0.5 if counted_wrong else 1.0)
     assert cell["errors_by_class"] == {k: int(k == cls) for k in ("local", "account", "rate_limit", "vendor")}
     assert s["n_graded"] == (2 if counted_wrong else 1)
+
+
+def test_cost_and_agent_time_cover_the_scored_answers_only():
+    ok = {"searches": [{"status": "ok", "latency_ms": 100}], "wall_ms": 1000, "search_connect_ms": 30,
+          "llm_cost_usd": 1.0, "judge_cost_usd": 0.5, "vendor_cost_usd": 0.25}
+    ours = {"searches": [{"status": "error", "error": "HTTP 402: no credits"}], "wall_ms": 50_000,
+            "llm_cost_usd": 2.0, "judge_cost_usd": 0.0, "vendor_cost_usd": 0.0}
+    rows = [row("a", "x", 0, True, **ok), row("b", "x", 0, True, **ours),
+            row("c", "x", 0, False, judge_error="parse", **ok)]
+    s = compute_summary(rows)
+    assert s["cost"] == {("x", "llm"): 1.0, ("x", "judge"): 0.5, ("x", "vendor_api"): 0.25}
+    assert s["excluded_cost"] == {("x", "llm"): 3.0, ("x", "judge"): 0.5, ("x", "vendor_api"): 0.25}
+    [u] = s["usage"]
+    assert u["wall_ms_median"] == 1000 and u["connect_ms"] == 60

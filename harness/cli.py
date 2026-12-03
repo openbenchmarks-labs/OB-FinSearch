@@ -65,7 +65,7 @@ def cmd_run(args) -> None:
     run(questions, keys, out_dir=out_dir, repeats=args.repeats, mode=args.mode, today=args.today,
         data_label=args.data or f"hf:{config.DATASET_REPO}",
         single_concurrency=args.single_concurrency, multi_concurrency=args.multi_concurrency,
-        retry_vendor_errors=args.retry_vendor_errors)
+        retry_vendor_errors=args.retry_vendor_errors, warm=not args.no_warm_up)
 
 
 def cmd_rejudge(args) -> None:
@@ -173,6 +173,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="with --resume: run again the answers whose every search call failed (old rows backed up)")
     p.add_argument("--single-concurrency", type=int, default=64)
     p.add_argument("--multi-concurrency", type=int, default=32)
+    p.add_argument("--no-warm-up", action="store_true", help="skip the untimed warm-up search per vendor")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("rejudge", help="re-grade a run")

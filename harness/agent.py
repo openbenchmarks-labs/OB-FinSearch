@@ -92,6 +92,7 @@ class SearchRecord:
     attempts: int = 1
     objective: str = ""       # objective search APIs only: the objective the model wrote; query is its search_query
     raw_request: Any = None   # what was sent to the search API (method, url, body, params; keys redacted)
+    connect_ms: int = 0       # our connection setup (DNS, TCP, TLS) on the attempt that returned; not in latency_ms
 
 
 @dataclass
@@ -128,7 +129,9 @@ class RunResult:
     turns: int = 0
     llm_ms: int = 0           # model time, without our rate-limit backoff
     model_wait_ms: int = 0    # rate-limit backoff on the model (ours, not the search API's)
-    wall_ms: int = 0          # model time plus, per turn, the slowest search or fetch (same-turn calls as if parallel), no backoff
+    wall_ms: int = 0          # total agent time without overhead: model time plus, per turn, the slowest search or fetch
+                              # (same-turn calls as if parallel); model and search retry waits, failed search attempts
+                              # and our connection setup are left out
     elapsed_ms: int = 0       # clock time of the whole run, backoff and sequential calls included
     turn_usage: list[dict[str, int]] = field(default_factory=list)
     input_tokens: int = 0
@@ -146,7 +149,8 @@ class RunResult:
         )
         d["search_ms"] = sum(s.latency_ms for s in self.searches)
         d["fetch_ms"] = sum(f.latency_ms for f in self.fetches)
-        d["search_retry_ms"] = sum(s.total_ms - s.latency_ms for s in self.searches)
+        d["search_retry_ms"] = sum(s.total_ms - s.latency_ms for s in self.searches)   # neither includes setup
+        d["search_connect_ms"] = sum(s.connect_ms for s in self.searches)
         d["vendor_error"] = bool(self.searches) and all(s.status != "ok" for s in self.searches)
         return d
 
@@ -191,12 +195,13 @@ def _args(call: Any) -> dict[str, Any]:
 RETRY_COUNTS: dict[int, int] = {}  # status code -> retries so far (read by the runner for live error counts)
 
 
-def _timing(vc: Any) -> tuple[int, int, int]:
-    """(latency of the attempt that returned, total including failed attempts and backoff, attempts made)."""
+def _timing(vc: Any) -> tuple[int, int, int, int]:
+    """(latency of the attempt that returned, total including failed attempts and backoff, attempts made, connection
+    setup on the attempt that returned). Neither latency includes connection setup (harness/search_api.py send)."""
     attempts = [a for a in (getattr(vc, "attempts", None) or []) if isinstance(a, dict) and a.get("latency_ms") is not None]
     if not attempts:
-        return vc.latency_ms, vc.latency_ms, 1
-    return int(attempts[-1]["latency_ms"]), vc.latency_ms, len(attempts)
+        return vc.latency_ms, vc.latency_ms, 1, 0
+    return int(attempts[-1]["latency_ms"]), vc.latency_ms, len(attempts), int(attempts[-1].get("connect_ms") or 0)
 
 
 # After its budget is spent the model sometimes writes tool calls out as text ("to=functions.web_search {...}")
@@ -310,12 +315,13 @@ def run_agent(
                 objective = str(args.get("objective") or "").strip()
                 vc = adapters.search(vendor, query, max_results=MAX_RESULTS, objective=objective or None)
                 hits = vc.hits or []
-                latency, total, n_attempts = _timing(vc)
+                latency, total, n_attempts, setup_ms = _timing(vc)
                 turn_tool_ms = max(turn_tool_ms, latency)
                 seen_urls.update(h["url"] for h in hits if str(h.get("url") or "").startswith(("http://", "https://")))
                 run.searches.append(SearchRecord(
                     len(run.searches) + 1, query, vc.status, latency, vc.cost_usd, hits, vc.error, vc.raw_response,
                     total_ms=total, attempts=n_attempts, objective=objective, raw_request=vc.raw_request,
+                    connect_ms=setup_ms,
                 ))
                 payload = {"results": [{"url": h["url"], "title": h["title"], "snippet": h["snippet"],
                                         **({"published": h["published"]} if h.get("published") else {})} for h in hits]}
@@ -337,7 +343,7 @@ def run_agent(
                 except Exception as exc:  # noqa: BLE001 - recorded, the run continues
                     vc = VendorCall("error", 0, {"url": url}, None, f"{type(exc).__name__}: {exc}", [], 0.0)
                 page = vc.page or {}
-                latency, total, n_attempts = _timing(vc)
+                latency, total, n_attempts, _setup = _timing(vc)
                 turn_tool_ms = max(turn_tool_ms, latency)
                 run.fetches.append(FetchRecord(
                     len(run.fetches) + 1, url, objective, vc.status, latency, vc.cost_usd,

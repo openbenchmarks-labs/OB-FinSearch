@@ -79,12 +79,17 @@ def compute_summary(rows: list[dict]) -> dict:
     order = [label for *_, label in AGE_BANDS]
     age = [{"vendor": v, "band": b, "accuracy": sum(x) / len(x), "n": len(x)}
            for (v, b), x in sorted(by_age.items(), key=lambda kv: (kv[0][0], order.index(kv[0][1])))]
+    # Cost over the same answers as accuracy: failed grading and failures of ours are left out of both.
     cost: dict = defaultdict(float)
+    excluded_cost: dict = defaultdict(float)
+    scored = {id(r) for r in graded}
     for r in rows:
-        cost[(r["vendor"], "llm")] += r.get("llm_cost_usd", 0)
-        cost[(r["vendor"], "judge")] += r.get("judge_cost_usd", 0)
-        cost[(r["vendor"], "vendor_api")] += r.get("vendor_cost_usd", 0) or 0
-    return {"cells": cells, "age": age, "cost": dict(cost), "usage": usage_summary(rows), "n_rows": len(rows),
+        into = cost if id(r) in scored else excluded_cost
+        into[(r["vendor"], "llm")] += r.get("llm_cost_usd", 0)
+        into[(r["vendor"], "judge")] += r.get("judge_cost_usd", 0)
+        into[(r["vendor"], "vendor_api")] += r.get("vendor_cost_usd", 0) or 0
+    return {"cells": cells, "age": age, "cost": dict(cost), "excluded_cost": dict(excluded_cost),
+            "usage": usage_summary(rows), "n_rows": len(rows),
             "n_graded": len(graded), "judge_errors": sum(1 for r in rows if r.get("judge_error")),
             "vendor_errors": sum(1 for r in rows if answer_error_class(r)),
             "left_out_ours": sum(1 for r in rows if answer_error_class(r) in OURS)}
@@ -102,7 +107,9 @@ def _pct(xs: list[float], q: float) -> float | None:
 
 def usage_summary(rows: list[dict]) -> list[dict]:
     """Per vendor: answers, answers whose every search failed, searches per answer, per-call search latency of the
-    attempt that returned (median, p95), failed calls, time lost to retries, per-answer wall time and tokens."""
+    attempt that returned (median, p95; successful calls only, connection setup left out), failed calls, time lost to
+    retries, our connection setup, per-answer agent time and tokens. Agent time leaves out answers that failed on our
+    side (left out of accuracy too)."""
     by_vendor: dict = defaultdict(list)
     for r in rows:
         by_vendor[r["vendor"]].append(r)
@@ -110,13 +117,14 @@ def usage_summary(rows: list[dict]) -> list[dict]:
     for vendor, rs in sorted(by_vendor.items()):
         calls = [c for r in rs for c in r.get("searches") or []]
         ok_ms = [c["latency_ms"] for c in calls if c.get("status") == "ok"]
-        walls = [r["wall_ms"] for r in rs if r.get("wall_ms")]
+        walls = [r["wall_ms"] for r in rs if r.get("wall_ms") and answer_error_class(r) not in OURS]
         out.append({
             "vendor": vendor, "answers": len(rs), "vendor_errors": sum(1 for r in rs if answer_error_class(r)),
             "searches_per_answer": len(calls) / len(rs), "search_calls": len(calls),
             "failed_calls": sum(1 for c in calls if c.get("status") != "ok"),
             "search_ms_median": _pct(ok_ms, 0.5), "search_ms_p95": _pct(ok_ms, 0.95),
             "retry_ms": sum(r.get("search_retry_ms") or 0 for r in rs),
+            "connect_ms": sum(r.get("search_connect_ms") or 0 for r in rs),
             "wall_ms_median": _pct(walls, 0.5),
             **{k: sum(r.get(k) or 0 for r in rs) for k in ("input_tokens", "cached_input_tokens", "output_tokens",
                                                             "reasoning_tokens", "judge_input_tokens", "judge_output_tokens")},
@@ -129,17 +137,21 @@ def usage_lines(usage: list[dict]) -> list[str]:
         return "" if x is None else f"{x / scale:,.1f}" if scale != 1 else f"{x:,.0f}"
 
     lines = ["", "## Search calls, latency and tokens", "",
-             "Search latency is per call, for the attempt that returned; failed attempts and backoff are in Retry s. "
-             "Wall time is model time plus, per turn, the slowest search, without rate-limit backoff. "
+             "Search latency is per successful call, for the attempt that returned, without our connection setup "
+             "(DNS, TCP, TLS; in Setup s); failed attempts and backoff are in Retry s. "
+             "Agent time is model time plus, per turn, the slowest search, without rate-limit backoff, retries or "
+             "connection setup. "
              "Answers whose every search failed are left out of accuracy when the failure was on our side "
              "(local, account, rate limit) and count as wrong when it was the vendor's.", "",
-             "| Vendor | Answers | Every search failed | Searches / answer | Failed calls | Search ms median | Search ms p95 | "
-             "Retry s | Wall s median | Input tok | Cached tok | Output tok | Reasoning tok | Judge in tok | Judge out tok |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             ("| Vendor | Answers | Every search failed | Searches / answer | Failed calls | Search ms median | "
+              "Search ms p95 | Retry s | Setup s | Agent s median | Input tok | Cached tok | Output tok | "
+              "Reasoning tok | Judge in tok | Judge out tok |"),
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for u in usage:
         lines.append(f"| {u['vendor']} | {u['answers']} | {u['vendor_errors']} | {u['searches_per_answer']:.1f} | "
                      f"{u['failed_calls']} | {num(u['search_ms_median'])} | {num(u['search_ms_p95'])} | "
-                     f"{u['retry_ms'] / 1000:,.1f} | {num(u['wall_ms_median'], 1000)} | {u['input_tokens']:,} | "
+                     f"{u['retry_ms'] / 1000:,.1f} | {u['connect_ms'] / 1000:,.1f} | {num(u['wall_ms_median'], 1000)} | "
+                     f"{u['input_tokens']:,} | "
                      f"{u['cached_input_tokens']:,} | {u['output_tokens']:,} | {u['reasoning_tokens']:,} | "
                      f"{u['judge_input_tokens']:,} | {u['judge_output_tokens']:,} |")
     return lines
@@ -176,6 +188,9 @@ def write_summary(out_dir: Path) -> Path:
     for v in sorted({k[0] for k in s["cost"]}):
         parts = [s["cost"].get((v, k), 0.0) for k in ("llm", "judge", "vendor_api")]
         lines.append(f"| {v} | ${parts[0]:.2f} | ${parts[1]:.2f} | ${parts[2]:.2f} | ${sum(parts):.2f} |")
+    if s["excluded_cost"]:
+        lines += ["", "Cost is over the answers scored for accuracy. Answers left out (failed grading, failures on our "
+                      f"side) cost ${sum(s['excluded_cost'].values()):.2f} more, not in the table."]
     lines += usage_lines(s["usage"])
     lines += ["", f"Runs: {s['n_rows']}; graded: {s['n_graded']}; judge errors (left out of accuracy, "
                   f"re-grade with `finsearch rejudge`): {s['judge_errors']}; answers whose every search failed: "
@@ -184,5 +199,7 @@ def write_summary(out_dir: Path) -> Path:
     path = out_dir / "summary.md"
     path.write_text("\n".join(lines) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(
-        {**s, "cost": [{"vendor": k[0], "kind": k[1], "usd": v} for k, v in s["cost"].items()]}, indent=1))
+        {**s, "cost": [{"vendor": k[0], "kind": k[1], "usd": v} for k, v in s["cost"].items()],
+         "excluded_cost": [{"vendor": k[0], "kind": k[1], "usd": v} for k, v in s["excluded_cost"].items()]},
+        indent=1))
     return path

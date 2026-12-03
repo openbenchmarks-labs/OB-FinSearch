@@ -32,11 +32,15 @@ ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
 DEFAULT_OFFSETS = (5, 300, 3600)   # 5 s, 5 min, 1 h after the target
 
-# NYSE / Nasdaq calendar. Other years: pass --close-time.
+# NYSE / Nasdaq calendar from nyse.com/trade/hours-calendars (2027 read 2026-12-02). Other years: pass --close-time.
+# 2027: Juneteenth, Independence Day and Christmas are observed on Jun 18, Jul 5 and Dec 24; New Year's Day 2028
+# falls on a Saturday and is not observed on Fri Dec 31, 2027.
 HOLIDAYS = {date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25),
-            date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25)}
-HALF_DAYS = {date(2026, 11, 27), date(2026, 12, 24)}          # close at 13:00 New York time
-CALENDAR_YEARS = {2026}
+            date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25),
+            date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26), date(2027, 5, 31),
+            date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6), date(2027, 11, 25), date(2027, 12, 24)}
+HALF_DAYS = {date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)}   # close at 13:00 New York time
+CALENDAR_YEARS = {2026, 2027}
 
 # Optional rotating wordings (--rotate-wordings): one per delay, so no query string is sent twice in a run and a
 # vendor's cache for an earlier delay can't answer a later one. The default is each item's query_template.

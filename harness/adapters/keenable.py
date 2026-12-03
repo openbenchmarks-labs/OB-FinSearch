@@ -22,6 +22,12 @@ class Keenable(Adapter):
             return None
         return credits * self.usd_per_credit
 
+    def search_cost(self, payload):
+        """Keenable bills in credits: credits used x list price per credit, or the list price per search when the
+        response has no credit count."""
+        reported = self.reported_cost(payload)
+        return reported if reported is not None else self.search_unit_cost_usd
+
     def search_request(self, query, max_results):
         return HttpRequest("POST", "https://api.keenable.ai/v1/search",
                            json_headers(**{"X-API-Key": env("KEENABLE_API_KEY")}),
