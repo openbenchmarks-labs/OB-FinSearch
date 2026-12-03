@@ -12,6 +12,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -19,9 +20,66 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 REDACTED = "***REDACTED***"
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+# Connections kept open per vendor host: the most calls a run sends to one host at once (--single-concurrency,
+# 64 by default). requests keeps 10 by default and closes the rest after each call.
+POOL_SIZE = 64
+
+_SESSIONS: dict[str, requests.Session] = {}
+_SESSIONS_LOCK = threading.Lock()
+_CONNECT = threading.local()
+
+
+def connect_ms() -> float:
+    """Milliseconds this thread has spent opening connections (DNS, TCP and TLS) so far. A timer subtracts the
+    change over the call it times, so no latency includes our connection setup, whichever call opens one."""
+    return getattr(_CONNECT, "ms", 0.0)
+
+
+def _timed(connection_cls: type) -> type:
+    class TimedConnection(connection_cls):
+        def connect(self) -> None:
+            started = time.perf_counter()
+            try:
+                super().connect()
+            finally:
+                _CONNECT.ms = connect_ms() + (time.perf_counter() - started) * 1000
+
+    return TimedConnection
+
+
+class _HTTPPool(HTTPConnectionPool):
+    ConnectionCls = _timed(HTTPConnection)
+
+
+class _HTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _timed(HTTPSConnection)
+
+
+class _TimedAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
+
+
+def session_for(url: str) -> requests.Session:
+    """The kept-open session for the URL's host, so calls reuse its connections."""
+    parts = urlparse(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(origin)
+        if session is None:
+            session = requests.Session()
+            adapter = _TimedAdapter(pool_maxsize=POOL_SIZE)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            _SESSIONS[origin] = session
+    return session
 
 
 @dataclass
@@ -138,21 +196,25 @@ def _json_or_text(response: Any) -> Any:
 
 
 def send(req: HttpRequest, *, retries: int = 3,
-         request_fn: Callable[..., Any] = requests.request,
+         request_fn: Callable[..., Any] | None = None,
          sleep_fn: Callable[[float], None] = time.sleep) -> VendorCall:
-    """Send with up to `retries` retries on 429/5xx and network errors (backoff 1, 2, 4 s)."""
+    """Send with up to `retries` retries on 429/5xx and network errors (backoff 1, 2, 4 s). Latencies leave out
+    connection setup (DNS, TCP and TLS)."""
+    request_fn = request_fn or session_for(req.url).request
+    connect_start = connect_ms()
     started = time.perf_counter()
     attempts: list[dict[str, Any]] = []
     payload: Any = None
     error: str | None = None
     for attempt in range(1, retries + 2):
+        connect_before = connect_ms()
         t0 = time.perf_counter()
         try:
             response = request_fn(method=req.method, url=req.url, headers=req.headers, json=req.body,
                                   params=req.params, timeout=req.timeout)
             payload = _json_or_text(response)
             attempts.append({"attempt": attempt, "status_code": response.status_code,
-                             "latency_ms": round((time.perf_counter() - t0) * 1000)})
+                             "latency_ms": round((time.perf_counter() - t0) * 1000 - (connect_ms() - connect_before))})
             if response.ok:
                 error = None
                 break
@@ -162,13 +224,14 @@ def send(req: HttpRequest, *, retries: int = 3,
         except Exception as exc:  # noqa: BLE001 - recorded; the agent sees an error result
             error = f"{type(exc).__name__}: {exc}"
             attempts.append({"attempt": attempt, "status_code": None,
-                             "latency_ms": round((time.perf_counter() - t0) * 1000), "error": error})
+                             "latency_ms": round((time.perf_counter() - t0) * 1000 - (connect_ms() - connect_before)),
+                             "error": error})
             if attempt > retries:
                 break
         sleep_fn(min(2 ** (attempt - 1), 8))
     return VendorCall(
         status="ok" if error is None else "error",
-        latency_ms=round((time.perf_counter() - started) * 1000),
+        latency_ms=round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_start)),
         raw_request={"method": req.method, "url": req.url, "headers": _redact(req.headers),
                      "body": req.body, "params": req.params},
         raw_response=payload, error=error, attempts=attempts,
