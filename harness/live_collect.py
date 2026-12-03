@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -98,18 +99,28 @@ def limit_for(vendor: str) -> Limit:
         return _limits[key]
 
 
+LOCAL_ERRORS = ("NewConnectionError", "NameResolutionError", "getaddrinfo", "SSLError", "Too many open files")
+CREDIT_TEXT = ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add credits")
+
+
 def error_class(status: str, error: str | None) -> str | None:
-    """Why a call failed: local (this host or network), account (credits, spend cap), rate_limit, vendor."""
+    """Why a call failed: local (this host or network), account (credits, spend cap), rate_limit, vendor.
+
+    An HTTP status decides first: 401, 402, 433 or credit text are account, 429 is rate_limit, any other is vendor.
+    Without one, only a connection that could not be opened (DNS, TLS, refused, our open-file limit) is local;
+    a reset, an aborted connection or a timeout is the vendor's."""
     if status == "ok":
         return None
     e = str(error or "")
-    if any(k in e for k in ("Too many open files", "ConnectionError", "SSLError", "NewConnectionError")):
+    if m := re.match(r"HTTP (\d{3})", e):
+        code = int(m.group(1))
+        if code in (401, 402, 433) or any(k in e for k in CREDIT_TEXT):
+            return "account"
+        return "rate_limit" if code == 429 else "vendor"
+    if any(k in e for k in LOCAL_ERRORS):
         return "local"
-    if any(k in e for k in ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add credits")) \
-            or e.startswith(("HTTP 401", "HTTP 402", "HTTP 433")):
+    if any(k in e for k in CREDIT_TEXT):
         return "account"
-    if e.startswith("HTTP 429"):
-        return "rate_limit"
     return "vendor"
 
 

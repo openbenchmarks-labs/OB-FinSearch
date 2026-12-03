@@ -53,11 +53,24 @@ def test_answers_whose_every_search_failed_count_as_wrong():
 
 
 # (error of the last failed search, its class, whether the answer stays in accuracy as wrong)
-FAILURES = [("ConnectionError: connection refused", "local", False),
+POOL = "HTTPSConnectionPool(host='api.example.com', port=443)"
+FAILURES = [((f"ConnectionError: {POOL}: Max retries exceeded (Caused by NewConnectionError('Failed to establish "
+              "a new connection'))"), "local", False),
+            ((f"ConnectionError: {POOL}: Max retries exceeded (Caused by NameResolutionError(\"Failed to resolve "
+              "'api.example.com'\"))"), "local", False),
+            ("HTTP 429: {'error': {'code': 'insufficient_quota'}}", "account", False),
+            ("gaierror: [Errno 8] getaddrinfo failed", "local", False),
+            (f"SSLError: {POOL}: Max retries exceeded (Caused by SSLError('certificate verify failed'))", "local", False),
+            ("OSError: [Errno 24] Too many open files", "local", False),
+            ("HTTP 401: invalid api key", "account", False),
             ("HTTP 402: out of credits", "account", False),
+            ("HTTP 433: add credits to continue", "account", False),
             ("HTTP 429: too many requests", "rate_limit", False),
             ("HTTP 503: service unavailable", "vendor", True),
-            ("ReadTimeout: read timed out", "vendor", True)]
+            ("HTTP 502: {'error': 'upstream ConnectionError'}", "vendor", True),
+            ("ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection'))", "vendor", True),
+            ("ConnectionError: ('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))", "vendor", True),
+            (f"ReadTimeout: {POOL}: Read timed out. (read timeout=60)", "vendor", True)]
 
 
 @pytest.mark.parametrize("task", ["historical-lookup", "multi-hop-lookup", "live-filings"])
