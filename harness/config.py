@@ -57,3 +57,8 @@ def class_setup(mode: str) -> dict[str, dict]:
 def llm_cost(model: str, input_tokens: int, cached: int, output_tokens: int) -> float:
     unc, cac, out = PRICES.get(model, (0.0, 0.0, 0.0))
     return ((input_tokens - cached) * unc + cached * cac + output_tokens * out) / 1e6
+
+
+# Untimed search sent to each tool before a run, so its connection is open before the first timed
+# call. Not a benchmark question, so no tool has an answer to one cached.
+WARM_UP_QUERY = "public library opening hours"

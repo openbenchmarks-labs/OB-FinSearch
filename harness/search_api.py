@@ -199,7 +199,8 @@ def send(req: HttpRequest, *, retries: int = 3,
          request_fn: Callable[..., Any] | None = None,
          sleep_fn: Callable[[float], None] = time.sleep) -> VendorCall:
     """Send with up to `retries` retries on 429/5xx and network errors (backoff 1, 2, 4 s). Latencies leave out
-    connection setup (DNS, TCP and TLS)."""
+    connection setup (DNS, TCP and TLS); each attempt records its own setup as connect_ms (0 on a reused
+    connection)."""
     request_fn = request_fn or session_for(req.url).request
     connect_start = connect_ms()
     started = time.perf_counter()
@@ -213,8 +214,9 @@ def send(req: HttpRequest, *, retries: int = 3,
             response = request_fn(method=req.method, url=req.url, headers=req.headers, json=req.body,
                                   params=req.params, timeout=req.timeout)
             payload = _json_or_text(response)
+            setup = connect_ms() - connect_before
             attempts.append({"attempt": attempt, "status_code": response.status_code,
-                             "latency_ms": round((time.perf_counter() - t0) * 1000 - (connect_ms() - connect_before))})
+                             "latency_ms": round((time.perf_counter() - t0) * 1000 - setup), "connect_ms": round(setup)})
             if response.ok:
                 error = None
                 break
@@ -223,8 +225,9 @@ def send(req: HttpRequest, *, retries: int = 3,
                 break
         except Exception as exc:  # noqa: BLE001 - recorded; the agent sees an error result
             error = f"{type(exc).__name__}: {exc}"
+            setup = connect_ms() - connect_before
             attempts.append({"attempt": attempt, "status_code": None,
-                             "latency_ms": round((time.perf_counter() - t0) * 1000 - (connect_ms() - connect_before)),
+                             "latency_ms": round((time.perf_counter() - t0) * 1000 - setup), "connect_ms": round(setup),
                              "error": error})
             if attempt > retries:
                 break
@@ -298,6 +301,12 @@ class Adapter:
         """The call's cost as the response reports it, or None to use the list price."""
         return reported_cost(payload)
 
+    def search_cost(self, payload: Any) -> float | None:
+        """What a successful search costs on the board: the setup's list price per search, never the cost an
+        account's response reports (Exa's costDollars reflects that account's rate). Override it for an API that
+        bills in units whose count varies per call (Keenable: credits x list price per credit)."""
+        return self.search_unit_cost_usd
+
     def search(self, query: str, *, max_results: int = 10, live: bool = False,
                objective: str | None = None) -> VendorCall:
         """live=True is live lookup: the live_* hooks are used instead of search_request / parse_hits.
@@ -316,8 +325,7 @@ class Adapter:
             for h in call.hits:
                 if dates.get(h.get("url")):
                     h["published"] = dates[h["url"]]
-            reported = self.reported_cost(call.raw_response)
-            call.cost_usd = reported if reported is not None else self.search_unit_cost_usd
+            call.cost_usd = self.search_cost(call.raw_response)
         else:
             call.hits, call.cost_usd = [], 0.0
         return call

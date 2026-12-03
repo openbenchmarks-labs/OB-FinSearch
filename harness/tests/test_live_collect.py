@@ -21,3 +21,14 @@ def test_query_template_filled():
     assert collect.query_for(eq, "EQT (EQT) closing price {{date}}", "October 7, 2026", t) == \
         "EQT (EQT) closing price October 7, 2026"
     assert collect.query_for(cr, "XRP (XRP) price {{date}} {{time}}", "", t) == "XRP (XRP) price October 7, 2026 17:30 UTC"
+
+
+def test_2027_calendar():
+    assert collect.close_time(date(2027, 11, 26)) == datetime(2027, 11, 26, 18, 0, tzinfo=UTC)   # half day
+    assert collect.close_time(date(2027, 12, 31)) == datetime(2027, 12, 31, 21, 0, tzinfo=UTC)   # New Year's 2028 not observed
+    for holiday in (date(2027, 3, 26), date(2027, 6, 18), date(2027, 7, 5), date(2027, 12, 24)):
+        try:
+            collect.close_time(holiday)
+            raise AssertionError(f"expected SystemExit for {holiday}")
+        except SystemExit:
+            pass
