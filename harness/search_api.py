@@ -319,13 +319,19 @@ class Adapter:
             req = self.search_request(query, max_results)
         call = send(req)
         if call.status == "ok":
-            payload = call.raw_response if isinstance(call.raw_response, dict) else {}
-            call.hits = self.live_parse_hits(payload, max_results) if live else self.parse_hits(payload, max_results)
+            call.cost_usd = self.search_cost(call.raw_response)
+            try:
+                payload = call.raw_response
+                if not isinstance(payload, dict) or "_raw" in payload:
+                    raise ValueError("reply is not a JSON object")
+                call.hits = (self.live_parse_hits if live else self.parse_hits)(payload, max_results)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                call.status, call.error, call.hits = "error", f"unreadable reply: {exc}"[:500], []
+                return call
             dates = result_dates(call.raw_response)
             for h in call.hits:
                 if dates.get(h.get("url")):
                     h["published"] = dates[h["url"]]
-            call.cost_usd = self.search_cost(call.raw_response)
         else:
             call.hits, call.cost_usd = [], 0.0
         return call

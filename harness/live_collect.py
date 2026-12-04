@@ -108,7 +108,8 @@ CREDIT_TEXT = ("insufficient_quota", "INSUFFICIENT_FUNDS", "pay-as-you-go", "add
 
 
 def error_class(status: str, error: str | None) -> str | None:
-    """Why a call failed: local (this host or network), account (credits, spend cap), rate_limit, vendor.
+    """Why a call failed: local (this host or network, or a 200 reply our parser could not read), account (credits,
+    spend cap), rate_limit, vendor.
 
     An HTTP status decides first: 401, 402, 433 or credit text are account, 429 is rate_limit, any other is vendor.
     Without one, only a connection that could not be opened (DNS, TLS, refused, our open-file limit) is local;
@@ -116,6 +117,8 @@ def error_class(status: str, error: str | None) -> str | None:
     if status == "ok":
         return None
     e = str(error or "")
+    if e.startswith("unreadable reply"):
+        return "local"
     if m := re.match(r"HTTP (\d{3})", e):
         code = int(m.group(1))
         if code in (401, 402, 433) or any(k in e for k in CREDIT_TEXT):

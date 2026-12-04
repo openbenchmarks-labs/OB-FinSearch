@@ -41,3 +41,14 @@ def test_other_adapters_are_unchanged_in_live_mode():
     assert a.live_search_request("q", 10) == a.search_request("q", 10)
     assert a.live_parse_hits({}, 10) == a.parse_hits({}, 10)
     assert isinstance(card_hits({"cards": "not a list"}), list) and card_hits({}) == []
+
+
+def test_unreadable_200_reply_is_our_failed_call_and_keeps_its_charge(monkeypatch):
+    from harness.live_collect import error_class
+    list_price = adapters.get("exa_lite").search_unit_cost_usd
+    for body in ({"results": ["not an object"], "costDollars": {"total": 0.004}}, {"_raw": "<html>"}, []):
+        monkeypatch.setattr(search_api, "send", lambda req, _b=body, **__: search_api.VendorCall("ok", 1, {}, _b, None))
+        call = adapters.search("exa_lite", "ETH price", max_results=5)
+        assert call.status == "error" and call.error.startswith("unreadable reply: ") and call.hits == []
+        assert call.cost_usd == list_price
+        assert error_class(call.status, call.error) == "local"
