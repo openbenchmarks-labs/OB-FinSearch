@@ -1,8 +1,9 @@
 """Running the benchmark: every (question, vendor, repeat) once, graded as it finishes.
 
 Each row of runs/<stamp>/results.jsonl holds the question, every search call and its results, any fetched
-pages, the answer, the verdict, tokens and costs. A run can be resumed: finished rows are skipped. With retry_vendor_errors,
-answers whose every search call failed on our side (local, account, rate limit) are run again: the old rows are backed up, then replaced.
+pages, the answer, the verdict, tokens and costs. A run can be resumed: finished rows are skipped. With
+retry_vendor_errors, answers whose every search call failed and whose last failure was on our side (local,
+account, rate limit) are run again: the old rows are backed up, then replaced.
 """
 
 from __future__ import annotations
@@ -44,7 +45,8 @@ def warm_up(vendor_keys: list[str]) -> None:
 
 def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str, str, int]]:
     """(question, vendor, repeat) already in results.jsonl. With retry_vendor_errors, rows whose every search call
-    failed on our side are dropped from the file first (after a backup), so they run again. Vendor failures stay."""
+    failed and whose last failure was on our side are dropped from the file first (after a backup), so they run
+    again. Vendor failures stay."""
     rows = read_rows(out_dir)
     if retry_vendor_errors:
         retry = [r for r in rows if answer_error_class(r) in OURS]
@@ -54,7 +56,8 @@ def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str
             rows = [r for r in rows if answer_error_class(r) not in OURS]
             (out_dir / "results.jsonl").write_text(
                 "".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows))
-            print(f"retrying {len(retry)} answers whose every search failed on our side (backup: {backup.name})")
+            print(f"retrying {len(retry)} answers whose every search failed and whose last failure was ours "
+                  f"(backup: {backup.name})")
     return {(r["question_id"], r["vendor"], r.get("repeat", 0)) for r in rows}
 
 
