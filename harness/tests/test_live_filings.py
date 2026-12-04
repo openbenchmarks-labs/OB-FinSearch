@@ -28,10 +28,10 @@ def test_one_search_one_ask_per_vendor(tmp_path, monkeypatch):
     calls = []
     _fake(monkeypatch, calls)
     out = tmp_path / "run"
-    live_filings.run(QUESTIONS, ["exa_instant", "exa_deep"], out_dir=out, today="2026-11-17", data_label="x")
+    live_filings.run(QUESTIONS, ["exa_lite", "parallel_fast"], out_dir=out, today="2026-11-17", data_label="x")
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines()]
     assert len(rows) == 4 and {(r["question_id"], r["vendor"]) for r in rows} == {
-        (q["id"], v) for q in QUESTIONS for v in ("exa_instant", "exa_deep")}
+        (q["id"], v) for q in QUESTIONS for v in ("exa_lite", "parallel_fast")}
     assert calls[0] == {"judge_model": "claude-sonnet-5-5"}
     asks = calls[1:]
     assert all(c["max_searches"] == config.LIVE_FILINGS_BUDGET[1] == 1 and c["max_fetches"] == 0 for c in asks)
@@ -46,8 +46,8 @@ def test_resume_skips_finished_asks(tmp_path, monkeypatch):
     calls = []
     _fake(monkeypatch, calls)
     out = tmp_path / "run"
-    live_filings.run(QUESTIONS[:1], ["exa_instant"], out_dir=out, today="2026-11-17", data_label="x")
-    live_filings.run(QUESTIONS, ["exa_instant"], out_dir=out, today="2026-11-17", data_label="x")
+    live_filings.run(QUESTIONS[:1], ["exa_lite"], out_dir=out, today="2026-11-17", data_label="x")
+    live_filings.run(QUESTIONS, ["exa_lite"], out_dir=out, today="2026-11-17", data_label="x")
     assert len([c for c in calls if "vendor" in c]) == 2
     assert len((out / "results.jsonl").read_text().splitlines()) == 2
 

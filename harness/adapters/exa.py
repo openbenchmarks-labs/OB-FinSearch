@@ -1,5 +1,5 @@
-"""Exa search and contents. Live lookup asks for `livecrawl: always`, so highlights come from a fresh crawl
-rather than a cached copy."""
+"""Exa search and contents. Live lookup sends the same request as historical lookup: Exa rejects `livecrawl`
+and `maxAgeHours` with type "lite", so highlights come from Exa's cached copy of each page."""
 
 from __future__ import annotations
 
@@ -17,14 +17,7 @@ class Exa(Adapter):
         return HttpRequest("POST", "https://api.exa.ai/search", json_headers(**{"x-api-key": env("EXA_API_KEY")}),
                            {"query": query, "type": self.kind, "numResults": max_results,
                             "contents": {"highlights": True}},
-                           timeout=120 if self.kind == "deep" else 60)
-
-    def live_search_request(self, query, max_results):
-        """Live lookup: a fresh crawl of each result page instead of Exa's cached copy."""
-        return HttpRequest("POST", "https://api.exa.ai/search", json_headers(**{"x-api-key": env("EXA_API_KEY")}),
-                           {"query": query, "type": self.kind, "numResults": max_results,
-                            "contents": {"highlights": True, "livecrawl": "always"}},
-                           timeout=120)
+                           timeout=60)
 
     def parse_hits(self, payload, max_results):
         hits = []
