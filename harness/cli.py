@@ -1,7 +1,7 @@
 """finsearch: run the finance search benchmark.
 
   finsearch vendors                                   list the search APIs and the key each needs
-  finsearch run --vendors exa_lite,tavily          historical + multi-hop lookup, 3 repeats, graded
+  finsearch run --vendors exa_lite,tavily             historical + multi-hop lookup, 3 repeats, graded
   finsearch run --resume runs/<stamp>                 continue a stopped run
   finsearch run --resume runs/<stamp> --retry-vendor-errors   also re-run answers whose every search failed
   finsearch rejudge runs/<stamp> [--ids a,b]          re-grade failed judge calls (or given questions)
