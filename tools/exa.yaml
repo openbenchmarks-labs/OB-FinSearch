@@ -3,17 +3,12 @@ live_limit:
   rps: 8
   concurrent: 16
 setups:
-  exa_instant:
-    name: Exa instant
+  # Exa lite: $4 / 1,000 requests up to 10 results, https://exa.ai/pricing (2026-12-01).
+  # It replaced Exa instant and deep on 2026-12-04.
+  exa_lite:
+    name: Exa lite
     options:
-      kind: instant
+      kind: lite
     pricing:
-      list_usd: 0.007
-      fetch_usd: 0.001
-  exa_deep:
-    name: Exa deep
-    options:
-      kind: deep
-    pricing:
-      list_usd: 0.012
+      list_usd: 0.004
       fetch_usd: 0.001

@@ -9,4 +9,4 @@ Offline tests for the harness. Run them all from the repo root with `.venv/bin/p
 - `test_live_collect.py` — Market close times (2026 and 2027 calendars) and how live lookup fills in its queries.
 - `test_runner.py` — Resume: `--retry-vendor-errors` re-queues only answers whose every search failed, after a backup.
 - `test_live_filings.py` — Live filings with a fake agent and judge: one search, one ask per tool, filing age on each row, and resume.
-- `test_live_lookup_requests.py` — Exa and Tako send different requests in live lookup; other tools do not.
+- `test_live_lookup_requests.py` — Tako sends a different request in live lookup; other tools do not.

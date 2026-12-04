@@ -3,7 +3,7 @@
 One file per search API. Each turns a query into that API's request and its reply into a list of results. Setups and prices come from `tools/<tool>.yaml`.
 
 - `__init__.py` — Lists every tool, reads its setups from `tools/<tool>.yaml`, and sends searches and fetches to the right adapter.
-- `exa.py` — Exa search and page contents. Live lookup asks for a fresh crawl.
+- `exa.py` — Exa search and page contents. Live lookup gets Exa's cached copy, as historical lookup does.
 - `parallel.py` — Parallel search and page extract.
 - `you.py` — You.com search and page contents. The `core` setup also returns You.com's answer box.
 - `tavily.py` — Tavily search and page extract.

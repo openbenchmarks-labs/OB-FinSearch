@@ -1,4 +1,4 @@
-"""Live lookup calls two adapters differently; everything else is identical in both modes."""
+"""Live lookup calls Tako differently; everything else is identical in both modes."""
 
 import os
 
@@ -6,14 +6,6 @@ os.environ.setdefault("TAKO_API_KEY", "test")
 
 from harness import adapters, search_api
 from harness.adapters.tako import card_hits
-
-
-def test_exa_live_request_adds_livecrawl_only_in_live_mode():
-    exa = adapters.get("exa_instant")
-    assert "livecrawl" not in exa.search_request("XRP price", 10).body["contents"]
-    live = exa.live_search_request("XRP price", 10)
-    assert live.body["contents"] == {"highlights": True, "livecrawl": "always"}
-    assert live.body["type"] == "instant" and live.timeout == 120
 
 
 def test_tako_live_request_adds_data_source_and_cards_come_first():
@@ -33,19 +25,6 @@ def test_tako_live_request_adds_data_source_and_cards_come_first():
     assert [h["url"] for h in live] == ["https://tako.com/card/c1", "https://coinmarketcap.com/currencies/xrp/"]
     assert live[0]["metadata"] == {"kind": "card", "card_id": "c1", "n_rows": 2}
     assert "1.361" in live[0]["snippet"] and "cannot be fetched" in live[0]["snippet"]
-
-
-def test_search_uses_live_hooks_only_when_asked(monkeypatch):
-    sent = []
-
-    def fake_send(req, **_):
-        sent.append(req.body)
-        return search_api.VendorCall("ok", 1, {}, {"results": []}, None)
-
-    monkeypatch.setattr(search_api, "send", fake_send)
-    adapters.search("exa_deep", "ETH price", max_results=5)
-    adapters.search("exa_deep", "ETH price", max_results=5, live=True)
-    assert "livecrawl" not in sent[0]["contents"] and sent[1]["contents"]["livecrawl"] == "always"
 
 
 def test_other_adapters_are_unchanged_in_live_mode():

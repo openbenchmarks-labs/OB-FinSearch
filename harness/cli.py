@@ -1,15 +1,15 @@
 """finsearch: run the finance search benchmark.
 
   finsearch vendors                                   list the search APIs and the key each needs
-  finsearch run --vendors exa_instant,tavily          historical + multi-hop lookup, 3 repeats, graded
+  finsearch run --vendors exa_lite,tavily          historical + multi-hop lookup, 3 repeats, graded
   finsearch run --resume runs/<stamp>                 continue a stopped run
   finsearch run --resume runs/<stamp> --retry-vendor-errors   also re-run answers whose every search failed
   finsearch rejudge runs/<stamp> [--ids a,b]          re-grade failed judge calls (or given questions)
   finsearch summary runs/<stamp>                      rebuild summary.md from results.jsonl
-  finsearch live-collect --date 2026-10-07 --assets equity --vendors exa_instant
+  finsearch live-collect --date 2026-10-07 --assets equity --vendors exa_lite
   finsearch live-collect --date 2026-10-07 --assets crypto --target 2026-10-07T17:30:00Z
   finsearch live-grade runs/live/<stamp> --closes keys/ --coin-key keys/   grade against the answer keys
-  finsearch live-filings --data live-filings.jsonl --vendors exa_instant,tavily   live filings, graded
+  finsearch live-filings --data live-filings.jsonl --vendors exa_lite,tavily   live filings, graded
 """
 
 from __future__ import annotations
@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--data", default="", help="hf:<owner>/<name>[@rev], a local folder, or a .jsonl file "
                                               f"(default hf:{config.DATASET_REPO})")
     p.add_argument("--tasks", default="historical-lookup,multi-hop-lookup")
-    p.add_argument("--vendors", required=False, default="exa_instant")
+    p.add_argument("--vendors", required=False, default="exa_lite")
     p.add_argument("--repeats", type=int, default=config.DEFAULT_REPEATS)
     p.add_argument("--mode", choices=sorted(config.BUDGETS), default="search",
                    help="search (the board): no page fetching; search_fetch: adds a fetch budget")
@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--target", default="", help="UTC moment coins are asked about (default: that day's close)")
     p.add_argument("--assets", default="equity,crypto")
     p.add_argument("--offsets", default="", help="seconds after the target (default 5,300,3600: 5 s, 5 min, 1 h)")
-    p.add_argument("--vendors", default="exa_instant")
+    p.add_argument("--vendors", default="exa_lite")
     p.add_argument("--ids", default="")
     p.add_argument("--data", default="")
     p.add_argument("--close-time", default="", help="HH:MM New York time, for days outside the built-in calendar")
@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("live-filings", help="live filings: ask every vendor each question once, graded")
     p.add_argument("--data", default="", help="live-filings.jsonl, a folder holding it, or hf:<owner>/<name>[@rev]")
-    p.add_argument("--vendors", default="exa_instant")
+    p.add_argument("--vendors", default="exa_lite")
     p.add_argument("--today", default=config.DEFAULT_TODAY, help="date the agent is told is today")
     p.add_argument("--ids", default="", help="comma-separated question ids")
     p.add_argument("--out", default="runs/live-filings")
