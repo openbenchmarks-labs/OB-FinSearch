@@ -1,6 +1,6 @@
 # OB-FinSearch
 
-Open, independent benchmark of web search APIs for financial research agents: which search API helps an agent answer questions about equities, filings and crypto, including live stock closes and coin prices. The agent, prompt, search budget and grader stay fixed; only the search API changes. Search APIs measured: Brave, Exa, Firecrawl, Keenable, Nimble, Parallel, Perplexity, SERP, Tako, Tavily, TinyFish and You.com.
+Open, independent benchmark of web search APIs for financial research agents: which search API helps an agent answer questions about equities and company filings, including live stock closes. The agent, prompt, search budget and grader stay fixed; only the search API changes. Search APIs measured: Brave, Exa, Firecrawl, Keenable, Nimble, Parallel, Perplexity, SERP, Tako, Tavily, TinyFish and You.com.
 
 **Public dataset:** [`openbenchmarks/OB-FinSearch`](https://huggingface.co/datasets/openbenchmarks/OB-FinSearch)
 
@@ -12,7 +12,7 @@ The benchmark evaluates search APIs across four financial task types:
 
 - **Historical lookup**: Questions answered from one or two documents, such as a filing and its earnings call. 2 searches.
 - **Multi-hop lookup**: Questions that combine figures from three or more documents into a ranking, trend or comparison. 6 searches.
-- **Live lookup**: Single-query market-moment questions asking for a stock's official close or a coin's traded price window, graded against verified market answer keys (`--closes`, `--coin-key`).
+- **Live lookup**: Single-query market-moment questions asking for a stock's official close, graded against verified market answer keys (`--closes`).
 - **Live filings**: Questions about company filings published the same day, asked once to each tool with 1 search and graded by the judge.
 
 For historical and multi-hop tasks, the agent receives only the question, date, and search snippets (url, title, snippet, and publication date when the tool returns one) with page fetching disabled (`--mode search`). `judge/answer_judge.py` grades each answer against ground truth within its tolerance, and `judge/board_summary.py` computes accuracy, repeat variance, and cost.
