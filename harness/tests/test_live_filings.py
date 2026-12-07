@@ -20,8 +20,8 @@ def _fake(monkeypatch, calls):
     monkeypatch.setattr(live_filings, "run_agent", run_agent)
     monkeypatch.setattr(live_filings, "agent_client", lambda: None)
     monkeypatch.setattr(live_filings, "judge_client", lambda model: calls.append({"judge_model": model}))
-    monkeypatch.setattr(live_filings, "judge", lambda client, q, answer, model: {"correct": answer == q["answer"],
-                                                                                "reason": "r", "judge_model": model})
+    monkeypatch.setattr(live_filings, "judge", lambda client, q, answer, model, extra_rules: {
+        "correct": answer == q["answer"], "reason": "r", "judge_model": model, "rule_12": "12. Also accept" in extra_rules})
 
 
 def test_one_search_one_ask_per_vendor(tmp_path, monkeypatch):
@@ -35,7 +35,7 @@ def test_one_search_one_ask_per_vendor(tmp_path, monkeypatch):
     assert calls[0] == {"judge_model": "claude-sonnet-5-5"}
     asks = calls[1:]
     assert all(c["max_searches"] == config.LIVE_FILINGS_BUDGET[1] == 1 and c["max_fetches"] == 0 for c in asks)
-    assert all(r["judge_model"] == "claude-sonnet-5-5" for r in rows)
+    assert all(r["judge_model"] == "claude-sonnet-5-5" and r["rule_12"] for r in rows)
     assert all(r["task"] == live_filings.TASK and r["age_s"] > 0 for r in rows)
     assert {r["question_id"]: r["correct"] for r in rows} == {"f1": True, "f2": False}
     assert json.loads((out / "manifest.json").read_text())["task"] == live_filings.TASK

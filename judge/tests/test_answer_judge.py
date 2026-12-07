@@ -19,6 +19,7 @@ class FakeClient:
     def __init__(self):
         self.sent = []
         self.messages = self
+        self.beta = self
 
     def create(self, **kw):
         from types import SimpleNamespace as NS
@@ -34,9 +35,11 @@ def test_judge_model_and_trap_reach_the_prompt(monkeypatch):
     r = aj.judge(client, q, "A", model=aj.FILINGS_JUDGE_MODEL)
     assert client.sent[0]["model"] == "claude-sonnet-5-5" and r["judge_model"] == "claude-sonnet-5-5"
     assert "Trap (likely wrong answer):\nB" in client.sent[0]["messages"][0]["content"]
+    assert client.sent[0]["betas"] == [aj.FALLBACK_BETA] and client.sent[0]["fallbacks"] == "default"
     aj.judge(client, {"question": "Q?", "answer": "A"}, "A")
     assert client.sent[1]["model"] == "claude-opus-5-5" and "Trap (likely wrong answer)" not in client.sent[1]["messages"][0]["content"]
     monkeypatch.setattr(aj, "JUDGE_BACKEND", "bedrock")
     aj.judge(client, q, "A", model=aj.FILINGS_JUDGE_MODEL)
     aj.judge(client, q, "A")
     assert [s["model"] for s in client.sent[2:]] == ["us.anthropic.claude-sonnet-5-5", "anthropic.claude-opus-5-5"]
+    assert "betas" not in client.sent[2]

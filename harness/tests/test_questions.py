@@ -52,11 +52,11 @@ def test_live_items_reject_unknown_assets(tmp_path):
 
 def test_live_items_need_a_query_template(tmp_path):
     f = tmp_path / "live-lookup.jsonl"
-    _write(f, [{"id": "x", "asset": "crypto", "name": "XRP", "ticker": "XRP"}])
+    _write(f, [{"id": "x", "asset": "equity", "name": "EQT", "ticker": "EQT"}])
     with pytest.raises(ValueError, match="query_template"):
         load_live_items(str(tmp_path))
-    _write(f, [{"id": "x", "asset": "crypto", "name": "XRP", "ticker": "XRP", "query_template": "{{date}}"}])
-    assert load_live_items(str(tmp_path))[0]["ticker"] == "XRP"
+    _write(f, [{"id": "x", "asset": "equity", "name": "EQT", "ticker": "EQT", "query_template": "{{date}}"}])
+    assert load_live_items(str(tmp_path))[0]["ticker"] == "EQT"
 
 
 def test_live_filings_need_a_filing_time(tmp_path):

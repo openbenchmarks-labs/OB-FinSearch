@@ -1,7 +1,7 @@
 """Live filings: questions about company filings published that day, each sent once to every search API.
 
-The agent gets one search on the board's agent model. Each answer is graded as it finishes by judge/answer_judge.py,
-on Claude Sonnet 5.5.
+The agent gets one search on the board's agent model and is told today is the New York date it is sent on. Each answer
+is graded as it finishes by judge/answer_judge.py, on Claude Sonnet 5.5 with the filings rule (FILINGS_RULES).
 Every row keeps the time it was sent and how long the filing had been public at that moment (age_s), so results can
 be read by filing age.
 
@@ -20,9 +20,10 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
-from judge.answer_judge import FILINGS_JUDGE_MODEL, JUDGE_EFFORT, judge, judge_client
+from judge.answer_judge import FILINGS_JUDGE_MODEL, FILINGS_RULES, JUDGE_EFFORT, judge, judge_client
 from judge.board_summary import read_rows, write_summary
 
 from . import config
@@ -31,14 +32,16 @@ from .live_collect import limit_for
 from .model_client import agent_client
 
 TASK = "live-filings"
+ET = ZoneInfo("America/New_York")
 
 
 def filed_at(q: dict) -> datetime:
     return datetime.fromisoformat(q["filed_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
-def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, today: str, data_label: str,
+def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, data_label: str, today: str = "",
         concurrency: int = 32) -> Path:
+    """today: the date the agent is told; empty (the default) means the New York date of each send."""
     cfg, searches, fetches = config.LIVE_FILINGS_BUDGET
     model, effort = config.CLASS_MODELS["single"]
     price_model = config.REFERENCE_MODELS["single"][0]
@@ -49,7 +52,7 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, today: 
     jobs = [(q, v) for q in questions for v in vendor_keys if (q["id"], v) not in done]
     if not manifest_path.exists():
         manifest_path.write_text(json.dumps({
-            "task": TASK, "data": data_label, "vendors": vendor_keys, "today_in_prompt": today,
+            "task": TASK, "data": data_label, "vendors": vendor_keys, "today_in_prompt": today or "send date (New York)",
             "setup": {"config": cfg, "searches": searches, "fetches": fetches, "model": model, "effort": effort},
             "judge": FILINGS_JUDGE_MODEL, "judge_effort": JUDGE_EFFORT, "prices_usd_per_m": config.PRICES,
             "question_ids": [q["id"] for q in questions], "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -67,7 +70,8 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, today: 
         try:
             sent = datetime.now(timezone.utc)
             result = run_agent(q["id"], q["question"], client=model_client, vendor=vendor, config=cfg,
-                               max_searches=searches, max_fetches=fetches, model=model, today=today, effort=effort)
+                               max_searches=searches, max_fetches=fetches, model=model,
+                               today=today or sent.astimezone(ET).date().isoformat(), effort=effort)
         finally:
             limit.release()
         row = result.to_dict()
@@ -76,7 +80,7 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, today: 
                     "filed_at": q["filed_at"], "sent_at": sent.isoformat(),
                     "age_s": round((sent - filed_at(q)).total_seconds())})
         try:
-            row.update(judge(grader, q, result.answer, model=FILINGS_JUDGE_MODEL))
+            row.update(judge(grader, q, result.answer, model=FILINGS_JUDGE_MODEL, extra_rules=FILINGS_RULES))
         except Exception as exc:  # noqa: BLE001 - keep the paid agent run; re-grade later with `rejudge`
             row.update({"correct": False, "reason": "", "judge_error": f"{type(exc).__name__}: {exc}"[:500]})
         row["llm_cost_usd"] = round(config.llm_cost(price_model, row["input_tokens"],
