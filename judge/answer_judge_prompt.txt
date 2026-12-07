@@ -69,7 +69,7 @@ Rules:
        figure or statement when the reference shows one (reference: the central bank raised its neutral-rate
        estimate to about 3%; candidate: it gave no new estimate).
     d. Where the question names several items ("which meetings had dissents"), every item is required. Where it
-       asks generally ("what drove it"), the reference's main point is enough; secondary points are not required.
+       asks generally ("what drove it"), the reference's main point is enough; secondary points are not required.{extra_rules}
 
 Question:
 {question}

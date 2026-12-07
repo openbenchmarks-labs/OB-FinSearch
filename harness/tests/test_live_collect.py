@@ -16,11 +16,8 @@ def test_close_time_and_calendar():
 
 def test_query_template_filled():
     eq = {"asset": "equity", "name": "EQT", "ticker": "EQT"}
-    cr = {"asset": "crypto", "name": "XRP", "ticker": "XRP"}
-    t = datetime(2026, 10, 7, 17, 30, tzinfo=UTC)
-    assert collect.query_for(eq, "EQT (EQT) closing price {{date}}", "October 7, 2026", t) == \
+    assert collect.query_for(eq, "EQT (EQT) closing price {{date}}", "October 7, 2026") == \
         "EQT (EQT) closing price October 7, 2026"
-    assert collect.query_for(cr, "XRP (XRP) price {{date}} {{time}}", "", t) == "XRP (XRP) price October 7, 2026 17:30 UTC"
 
 
 def test_2027_calendar():

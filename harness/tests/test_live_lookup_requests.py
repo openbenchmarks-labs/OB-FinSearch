@@ -10,21 +10,21 @@ from harness.adapters.tako import card_hits
 
 def test_tako_live_request_adds_data_source_and_cards_come_first():
     tako = adapters.get("tako")
-    assert set(tako.search_request("XRP price", 10).body["sources"]) == {"web"}
-    assert set(tako.live_search_request("XRP price", 10).body["sources"]) == {"data", "web"}
+    assert set(tako.search_request("EQT closing price", 10).body["sources"]) == {"web"}
+    assert set(tako.live_search_request("EQT closing price", 10).body["sources"]) == {"data", "web"}
     payload = {
-        "cards": [{"card_id": "c1", "title": "XRP to USD conversion rate",
-                   "description": "The current rate is $1.36036 per XRP.", "semantic_description": "Source: CoinMarketCap.",
+        "cards": [{"card_id": "c1", "title": "EQT stock price",
+                   "description": "EQT closed at $52.31.", "semantic_description": "Source: Nasdaq.",
                    "webpage_url": "https://tako.com/card/c1",
-                   "content": {"dataset": {"columns": [{"name": "Timestamp"}, {"name": "XRP (USD)"}],
-                                           "rows": [["2026-10-08T18:50:00+00:00", 1.3603], ["2026-10-08T18:55:00+00:00", 1.3610]]}}}],
-        "web_results": [{"url": "https://coinmarketcap.com/currencies/xrp/", "title": "XRP price", "snippet": "$1.36"}],
+                   "content": {"dataset": {"columns": [{"name": "Timestamp"}, {"name": "EQT (USD)"}],
+                                           "rows": [["2026-10-07T19:55:00+00:00", 52.25], ["2026-10-07T20:00:00+00:00", 52.31]]}}}],
+        "web_results": [{"url": "https://www.nasdaq.com/market-activity/stocks/eqt", "title": "EQT", "snippet": "$52.31"}],
     }
-    assert [h["url"] for h in tako.parse_hits(payload, 10)] == ["https://coinmarketcap.com/currencies/xrp/"]
+    assert [h["url"] for h in tako.parse_hits(payload, 10)] == ["https://www.nasdaq.com/market-activity/stocks/eqt"]
     live = tako.live_parse_hits(payload, 10)
-    assert [h["url"] for h in live] == ["https://tako.com/card/c1", "https://coinmarketcap.com/currencies/xrp/"]
+    assert [h["url"] for h in live] == ["https://tako.com/card/c1", "https://www.nasdaq.com/market-activity/stocks/eqt"]
     assert live[0]["metadata"] == {"kind": "card", "card_id": "c1", "n_rows": 2}
-    assert "1.361" in live[0]["snippet"] and "cannot be fetched" in live[0]["snippet"]
+    assert "52.31" in live[0]["snippet"] and "cannot be fetched" in live[0]["snippet"]
 
 
 def test_other_adapters_are_unchanged_in_live_mode():

@@ -80,7 +80,7 @@ def load_questions(data: str = "", tasks: tuple[str, ...] = tuple(config.CONFIGS
 
 
 def load_live_items(data: str = "") -> list[dict]:
-    """Live lookup items: id, asset (equity | crypto), name, ticker, query_template."""
+    """Live lookup items: id, asset (equity), name, ticker, query_template."""
     kind, where = _source(data)
     if kind == "local" and Path(where).is_file():
         path = Path(where)
@@ -88,8 +88,8 @@ def load_live_items(data: str = "") -> list[dict]:
         path = _hf_file(where, LIVE_FILE) if kind == "hf" else Path(where) / LIVE_FILE
     rows = _read_jsonl(path)
     for r in rows:
-        if r.get("asset") not in ("equity", "crypto"):
-            raise ValueError(f"{path}: live item {r.get('id')} has asset {r.get('asset')!r}; expected equity or crypto")
+        if r.get("asset") != "equity":
+            raise ValueError(f"{path}: live item {r.get('id')} has asset {r.get('asset')!r}; expected equity")
         missing = [k for k in ("id", "name", "ticker", "query_template") if not r.get(k)]
         if missing:
             raise ValueError(f"{path}: live item {r.get('id')} is missing {', '.join(missing)}")

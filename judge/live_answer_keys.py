@@ -1,46 +1,41 @@
 """Live lookup answer keys. The grader reads them from a source; it never asks a search API.
 
-Stocks, one row per (date, ticker): the official close (the primary listing exchange's closing auction) and
-the prior close.
+One row per (date, ticker): the official close (the primary listing exchange's closing auction) and the prior close.
     {"date": "2026-10-07", "ticker": "EQT", "close": 52.31, "prior_close": 52.47}
-
-Coins, one row per (ticker, minute): the low-to-high traded range in that UTC minute (minute = its start).
-An optional "buffer" (a fraction, e.g. 0.001) widens the range for that coin; without it the grader's default
-for the coin's size band applies.
-    {"ticker": "XRP", "minute": "2026-10-07T17:29:00Z", "low": 1.3812, "high": 1.3851}
+Optional fields let the grader tell two kinds of wrong answer apart (classes last_trade and after_hours in
+live_grade.py); without them those answers grade as other:
+    "last_trade_low", "last_trade_high"   the price range of the last second with regular-session exchange trades
+                                          before the close
+    "after_hours"                         [[time, low, high], ...]: exchange trades after the close, per second
+                                          (time as ISO 8601 or epoch seconds)
 
 Sources that ship here:
-    file    a JSONL file, a folder holding live-closes.jsonl / live-coins.jsonl, or hf:<owner>/<name>[@rev]
-    mock    fixed prices, for tests and dry runs ("mock" or "mock:<close>,<prior>" / "mock:<price>")
-Anything else plugs in with --close-source / --coin-source module:ClassName; the class takes the
---closes / --coin-key string and implements the matching protocol below.
+    file    a JSONL file, a folder holding live-closes.jsonl, or hf:<owner>/<name>[@rev]
+    mock    fixed prices, for tests and dry runs ("mock" or "mock:<close>,<prior>")
+Anything else plugs in with --close-source module:ClassName; the class takes the --closes string and implements
+CloseSource below.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Protocol
 
 CLOSES_FILE = "live-closes.jsonl"
-COINS_FILE = "live-coins.jsonl"
+OPTIONAL = ("last_trade_low", "last_trade_high", "after_hours")
 
 
 class KeyNotAvailable(RuntimeError):
-    """The source has nothing for that day or minute yet."""
+    """The source has nothing for that day yet."""
 
 
 class CloseSource(Protocol):
     def closes(self, tickers: list[str], day: date) -> dict[str, dict]:
-        """{ticker: {"close": float | None, "prior_close": float | None}}; raise KeyNotAvailable if none."""
-        ...
-
-
-class CoinSource(Protocol):
-    def minutes(self, tickers: list[str], start: float, end: float) -> dict[str, dict[int, tuple[float, float, float | None]]]:
-        """{ticker: {minute start (epoch s): (low, high, buffer or None)}} for minutes in [start, end)."""
+        """{ticker: {"close": float | None, "prior_close": float | None, and any OPTIONAL fields}};
+        raise KeyNotAvailable if none."""
         ...
 
 
@@ -60,33 +55,20 @@ def _rows(spec: str, filename: str) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def _epoch(minute: str) -> int:
-    t = datetime.fromisoformat(minute.replace("Z", "+00:00"))
-    return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp())
-
-
 class FileCloseSource:
     def __init__(self, spec: str):
         self.rows = {(r["date"], r["ticker"]): r for r in _rows(spec, CLOSES_FILE)}
 
     def closes(self, tickers, day):
         d = day.isoformat()
-        out = {t: {"close": self.rows.get((d, t), {}).get("close"),
-                   "prior_close": self.rows.get((d, t), {}).get("prior_close")} for t in tickers}
+        out = {}
+        for t in tickers:
+            row = self.rows.get((d, t), {})
+            out[t] = {"close": row.get("close"), "prior_close": row.get("prior_close")} | {
+                k: row[k] for k in OPTIONAL if row.get(k) is not None}
         if all(v["close"] is None for v in out.values()):
             raise KeyNotAvailable(f"no closes for {d} in the answer key yet")
         return out
-
-
-class FileCoinSource:
-    def __init__(self, spec: str):
-        self.by_ticker: dict[str, dict[int, tuple[float, float, float | None]]] = {}
-        for r in _rows(spec, COINS_FILE):
-            self.by_ticker.setdefault(r["ticker"], {})[_epoch(r["minute"])] = (
-                float(r["low"]), float(r["high"]), float(r["buffer"]) if r.get("buffer") is not None else None)
-
-    def minutes(self, tickers, start, end):
-        return {t: {m: v for m, v in self.by_ticker.get(t, {}).items() if start <= m < end} for t in tickers}
 
 
 class MockCloseSource:
@@ -100,31 +82,12 @@ class MockCloseSource:
         return {t: {"close": self.close, "prior_close": self.prior} for t in tickers}
 
 
-class MockCoinSource:
-    """Every coin trades at exactly <price> (default 100) in every minute."""
-
-    def __init__(self, spec: str = ""):
-        self.price = float(spec) if spec else 100.0
-
-    def minutes(self, tickers, start, end):
-        first = int(start) - int(start) % 60
-        return {t: {m: (self.price, self.price, None) for m in range(first, int(end), 60)} for t in tickers}
-
-
-def _load(spec: str, class_path: str, file_cls, mock_cls, flag: str):
+def close_source(spec: str, class_path: str = "") -> CloseSource | None:
     if class_path:
         module, _, name = class_path.partition(":")
         return getattr(importlib.import_module(module), name)(spec)
     if spec == "mock" or spec.startswith("mock:"):
-        return mock_cls(spec[5:])
+        return MockCloseSource(spec[5:])
     if not spec:
         return None
-    return file_cls(spec)
-
-
-def close_source(spec: str, class_path: str = "") -> CloseSource | None:
-    return _load(spec, class_path, FileCloseSource, MockCloseSource, "--closes")
-
-
-def coin_source(spec: str, class_path: str = "") -> CoinSource | None:
-    return _load(spec, class_path, FileCoinSource, MockCoinSource, "--coin-key")
+    return FileCloseSource(spec)

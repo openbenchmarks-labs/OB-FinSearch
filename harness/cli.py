@@ -6,9 +6,8 @@
   finsearch run --resume runs/<stamp> --retry-vendor-errors   also re-run answers whose every search failed
   finsearch rejudge runs/<stamp> [--ids a,b]          re-grade failed judge calls (or given questions)
   finsearch summary runs/<stamp>                      rebuild summary.md from results.jsonl
-  finsearch live-collect --date 2026-10-07 --assets equity --vendors exa_lite
-  finsearch live-collect --date 2026-10-07 --assets crypto --target 2026-10-07T17:30:00Z
-  finsearch live-grade runs/live/<stamp> --closes keys/ --coin-key keys/   grade against the answer keys
+  finsearch live-collect --date 2026-10-07 --vendors exa_lite
+  finsearch live-grade runs/live/<stamp> --closes keys/   grade against the answer key
   finsearch live-filings --data live-filings.jsonl --vendors exa_lite,tavily   live filings, graded
 """
 
@@ -19,7 +18,7 @@ import json
 import os
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -75,11 +74,12 @@ def cmd_rejudge(args) -> None:
 
     out_dir = Path(args.run_dir)
     m = json.loads((out_dir / "manifest.json").read_text())
-    from judge.answer_judge import JUDGE_MODEL
+    from judge.answer_judge import FILINGS_RULES, JUDGE_MODEL
 
-    load = load_live_filings if m.get("task") == LIVE_FILINGS else load_questions
+    filings = m.get("task") == LIVE_FILINGS
+    load = load_live_filings if filings else load_questions
     rejudge(out_dir, load(args.data or m["data"]), ids=set(args.ids.split(",")) if args.ids else None,
-            model=m.get("judge") or JUDGE_MODEL)
+            model=m.get("judge") or JUDGE_MODEL, extra_rules=FILINGS_RULES if filings else "")
 
 
 def cmd_summary(args) -> None:
@@ -92,11 +92,7 @@ def cmd_live_collect(args) -> None:
     from .live_collect import DEFAULT_OFFSETS, collect
     from .questions import load_live_items
 
-    target = datetime.fromisoformat(args.target.replace("Z", "+00:00")).astimezone(timezone.utc) if args.target else None
-    if target and (target.second or target.microsecond):
-        raise SystemExit("--target must be a whole minute (coins are graded on 1-minute candles)")
-    assets = tuple(a for a in args.assets.split(",") if a)
-    items = [i for i in load_live_items(args.data) if i["asset"] in assets]
+    items = load_live_items(args.data)
     if args.ids:
         wanted = set(args.ids.split(","))
         items = [i for i in items if i["id"] in wanted]
@@ -107,21 +103,19 @@ def cmd_live_collect(args) -> None:
     if missing:
         raise SystemExit(f"missing environment variables: {', '.join(missing)}")
     offsets = [int(x) for x in args.offsets.split(",") if x] if args.offsets else list(DEFAULT_OFFSETS)
-    out_dir = Path(args.out) / f"{'-'.join(assets)}_{time.strftime('%Y%m%d-%H%M%S')}"
-    collect(items, keys, out_dir=out_dir, trade_date=date.fromisoformat(args.date), target=target, offsets=offsets,
-            close_override=args.close_time, rotate_wordings=args.rotate_wordings)
+    out_dir = Path(args.out) / f"equity_{time.strftime('%Y%m%d-%H%M%S')}"
+    collect(items, keys, out_dir=out_dir, trade_date=date.fromisoformat(args.date), offsets=offsets,
+            close_override=args.close_time, rotate_wordings=not args.item_template)
     print(f"grade with: finsearch live-grade {out_dir}")
 
 
 def cmd_live_grade(args) -> None:
-    from judge.live_answer_keys import close_source, coin_source
+    from judge.live_answer_keys import close_source
     from judge.live_grade import grade
 
     if not os.environ.get("OPENAI_API_KEY"):
         raise SystemExit("OPENAI_API_KEY is not set (answers are extracted with the agent model)")
-    assets = tuple(a for a in args.assets.split(",") if a)
-    grade(Path(args.run_dir), assets, close_source=close_source(args.closes, args.close_source),
-          coin_source=coin_source(args.coin_key, args.coin_source))
+    grade(Path(args.run_dir), close_source=close_source(args.closes, args.close_source))
 
 
 def cmd_live_filings(args) -> None:
@@ -134,7 +128,8 @@ def cmd_live_filings(args) -> None:
     if args.resume and manifest.exists():          # a resumed run keeps its settings
         m = json.loads(manifest.read_text())
         args.data, args.vendors = m["data"], ",".join(m["vendors"])
-        args.today, args.ids = m["today_in_prompt"], ",".join(m["question_ids"])
+        args.today = "" if m["today_in_prompt"] == "send date (New York)" else m["today_in_prompt"]
+        args.ids = ",".join(m["question_ids"])
     if not args.data:
         raise SystemExit("--data is required (a live-filings.jsonl file or a folder holding it)")
     questions = load_live_filings(args.data)
@@ -186,32 +181,28 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("run_dir")
     p.set_defaults(fn=cmd_summary)
 
-    p = sub.add_parser("live-collect", help="live lookup: ask the vendors at set delays after the target")
+    p = sub.add_parser("live-collect", help="live lookup: ask the vendors at set delays after the close")
     p.add_argument("--date", required=True, help="trading day whose close stocks are asked about (YYYY-MM-DD)")
-    p.add_argument("--target", default="", help="UTC moment coins are asked about (default: that day's close)")
-    p.add_argument("--assets", default="equity,crypto")
-    p.add_argument("--offsets", default="", help="seconds after the target (default 5,300,3600: 5 s, 5 min, 1 h)")
+    p.add_argument("--offsets", default="", help="seconds after the close (default 5,300,3600: 5 s, 5 min, 1 h)")
     p.add_argument("--vendors", default="exa_lite")
     p.add_argument("--ids", default="")
     p.add_argument("--data", default="")
     p.add_argument("--close-time", default="", help="HH:MM New York time, for days outside the built-in calendar")
-    p.add_argument("--rotate-wordings", action="store_true", help="a different query wording at each delay")
+    p.add_argument("--item-template", action="store_true",
+                   help="send each item's query_template at every delay (default: a different wording per delay, as on the board)")
     p.add_argument("--out", default="runs/live")
     p.set_defaults(fn=cmd_live_collect)
 
     p = sub.add_parser("live-grade", help="grade a live lookup run")
     p.add_argument("run_dir")
-    p.add_argument("--assets", default="equity,crypto")
-    p.add_argument("--closes", default="", help="stock answer key: a JSONL file, a folder, hf:<owner>/<name>, or mock")
+    p.add_argument("--closes", default="", help="answer key: a JSONL file, a folder, hf:<owner>/<name>, or mock")
     p.add_argument("--close-source", default="", help="module:Class implementing CloseSource (gets --closes as its argument)")
-    p.add_argument("--coin-key", default="", help="coin answer key: a JSONL file, a folder, hf:<owner>/<name>, or mock")
-    p.add_argument("--coin-source", default="", help="module:Class implementing CoinSource (gets --coin-key as its argument)")
     p.set_defaults(fn=cmd_live_grade)
 
     p = sub.add_parser("live-filings", help="live filings: ask every vendor each question once, graded")
     p.add_argument("--data", default="", help="live-filings.jsonl, a folder holding it, or hf:<owner>/<name>[@rev]")
     p.add_argument("--vendors", default="exa_lite")
-    p.add_argument("--today", default=config.DEFAULT_TODAY, help="date the agent is told is today")
+    p.add_argument("--today", default="", help="date the agent is told is today (default: the New York date of each send)")
     p.add_argument("--ids", default="", help="comma-separated question ids")
     p.add_argument("--out", default="runs/live-filings")
     p.add_argument("--resume", default="", help="run directory to continue")

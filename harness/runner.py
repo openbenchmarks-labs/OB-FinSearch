@@ -16,7 +16,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from judge.answer_judge import JUDGE_EFFORT, JUDGE_MODEL, judge, judge_client
+from judge.answer_judge import JUDGE_EFFORT, JUDGE_MODEL, judge, judge_client, needs_api_key
 from judge.board_summary import read_rows, write_summary
 
 from . import adapters, config
@@ -26,7 +26,8 @@ from .model_client import agent_client
 
 
 def check_env(vendor_keys: list[str]) -> None:
-    missing = [k for k in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", *adapters.required_env(vendor_keys)]
+    judge_keys = ["ANTHROPIC_API_KEY"] if needs_api_key() else []
+    missing = [k for k in ["OPENAI_API_KEY", *judge_keys, *adapters.required_env(vendor_keys)]
                if not os.environ.get(k, "").strip()]
     if missing:
         raise SystemExit(f"missing environment variables: {', '.join(missing)} (see .env.example)")
@@ -143,9 +144,11 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats
     return out_dir
 
 
-def rejudge(out_dir: Path, questions: list[dict], ids: set[str] | None = None, model: str = JUDGE_MODEL) -> None:
+def rejudge(out_dir: Path, questions: list[dict], ids: set[str] | None = None, model: str = JUDGE_MODEL,
+            extra_rules: str = "") -> None:
     """Re-grade rows whose judge call failed, or, with ids, every row of those questions against the current
-    answer keys, with the judge model the run was graded by. Rows are rewritten in place after a backup."""
+    answer keys, with the judge model the run was graded by. Rows are rewritten in place after a backup. A row whose
+    re-grade fails keeps its previous verdict and is marked judge_error again."""
     qs = {q["id"]: q for q in questions}
     rows = read_rows(out_dir)
     backup = out_dir / f"results.before_rejudge_{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
@@ -158,11 +161,13 @@ def rejudge(out_dir: Path, questions: list[dict], ids: set[str] | None = None, m
 
     def regrade(r):
         q = qs[r["question_id"]]
-        r.pop("judge_error", None)
         try:
-            r.update(judge(grader, q, r["answer"], model=model))
-        except Exception as exc:  # noqa: BLE001 - stays marked; run rejudge again
-            r.update({"correct": False, "reason": "", "judge_error": f"{type(exc).__name__}: {exc}"[:500]})
+            got = judge(grader, q, r["answer"], model=model, extra_rules=extra_rules)
+        except Exception as exc:  # noqa: BLE001 - keeps its old verdict, stays marked; run rejudge again
+            r["judge_error"] = f"{type(exc).__name__}: {exc}"[:500]
+            return
+        r.pop("judge_error", None)
+        r.update(got)
         r["reference_answer"], r["tolerance"] = q["answer"], q.get("tolerance", "")
         r["judge_cost_usd"] = round(config.llm_cost(model, r.get("judge_input_tokens") or 0, 0,
                                              r.get("judge_output_tokens") or 0), 6)
@@ -170,5 +175,5 @@ def rejudge(out_dir: Path, questions: list[dict], ids: set[str] | None = None, m
     with ThreadPoolExecutor(max_workers=16) as pool:
         list(pool.map(regrade, todo))
     (out_dir / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows))
-    print(f"re-graded {len(todo)} rows (backup: {backup.name})")
+    print(f"re-graded {sum(1 for r in todo if not r.get('judge_error'))} of {len(todo)} rows (backup: {backup.name})")
     print(f"summary: {write_summary(out_dir)}")

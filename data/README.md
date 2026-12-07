@@ -20,4 +20,4 @@ A single `.jsonl` file passed with `--data` sets each row's task with `lookup` (
 
 Live lookup runs are graded against an answer key passed via `--closes`:
 
-- `live-closes.jsonl` — One line per date and stock: official close and prior close.
+- `live-closes.jsonl` — One line per date and stock: official close and prior close. Optional fields `last_trade_low`, `last_trade_high` and `after_hours` let the grader tell a last-trade or after-hours answer apart from other wrong answers (see `judge/live_answer_keys.py`).

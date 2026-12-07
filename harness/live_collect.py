@@ -1,8 +1,8 @@
-"""Live lookup, step 1: ask every search API for each item's price at set delays after the target moment.
+"""Live lookup, step 1: ask every search API for each stock's closing price at set delays after the close.
 
-Stocks are asked for the official close of --date (16:00 New York time, 13:00 on half days). Coins are asked
-for the price at the --target minute (UTC). At target + each delay every item is sent once to every vendor;
-each row keeps its actual send time, so a late batch is graded by when it was really sent. A failed call is sent
+Stocks are asked for the official close of --date (16:00 New York time, 13:00 on half days). At the close + each
+delay every item is sent once to every vendor, with a different query wording at each delay (WORDINGS); each row
+keeps its actual send time, so a late batch is graded by when it was really sent. A failed call is sent
 again 1 s and then 3 s later (not for account errors: credits, spend cap); the row keeps the send time of the
 attempt it reports.
 
@@ -30,7 +30,7 @@ from . import adapters
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
-DEFAULT_OFFSETS = (5, 300, 3600)   # 5 s, 5 min, 1 h after the target
+DEFAULT_OFFSETS = (5, 300, 3600)   # 5 s, 5 min, 1 h after the close
 
 # NYSE / Nasdaq calendar from nyse.com/trade/hours-calendars (2027 read 2026-12-02). Other years: pass --close-time.
 # 2027: Juneteenth, Independence Day and Christmas are observed on Jun 18, Jul 5 and Dec 24; New Year's Day 2028
@@ -42,17 +42,12 @@ HOLIDAYS = {date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4
 HALF_DAYS = {date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)}   # close at 13:00 New York time
 CALENDAR_YEARS = {2026, 2027}
 
-# Optional rotating wordings (--rotate-wordings): one per delay, so no query string is sent twice in a run and a
-# vendor's cache for an earlier delay can't answer a later one. The default is each item's query_template.
-WORDINGS = {
-    "equity": ["{ticker} closing price {date}", "{name} ({ticker}) stock close {date}",
-               "{ticker} stock price at close {date}", "what did {ticker} close at on {date}",
-               "{name} share price close {date}", "{ticker} close {date}", "{name} stock closing price {date}"],
-    "crypto": ["{name} price {date} {time}", "{name} ({ticker}) price at {date} {time}",
-               "{ticker} USD price {date} {time}", "{name} to USD {date} {time}",
-               "what was the {name} price at {date} {time}", "{name} price in US dollars {date} {time}",
-               "{ticker}/USD {date} {time}"],
-}
+# One wording per delay, in this order (the board's runs use the same list), so no query string is sent twice in a
+# run and a vendor's cache for an earlier delay can't answer a later one. --item-template sends each item's
+# query_template at every delay instead.
+WORDINGS = ["{ticker} closing price {date}", "{name} ({ticker}) stock close {date}",
+            "{ticker} stock price at close {date}", "what did {ticker} close at on {date}",
+            "{name} share price close {date}", "{ticker} close {date}", "{name} stock closing price {date}"]
 
 
 def live_limits() -> dict[str, dict]:
@@ -149,11 +144,9 @@ def date_text(t: datetime) -> str:
     return f"{t:%B} {t.day}, {t.year}"
 
 
-def query_for(item: dict, template: str, when_day: str, when_min: datetime) -> str:
-    t = template.replace("{{date}}", "{date}").replace("{{time}}", "{time}")
-    if item["asset"] == "equity":
-        return t.format(name=item["name"], ticker=item["ticker"], date=when_day, time="")
-    return t.format(name=item["name"], ticker=item["ticker"], date=date_text(when_min), time=f"{when_min:%H:%M} UTC")
+def query_for(item: dict, template: str, when_day: str) -> str:
+    t = template.replace("{{date}}", "{date}")
+    return t.format(name=item["name"], ticker=item["ticker"], date=when_day)
 
 
 RETRY_WAITS_S = (1, 3)   # a failed call (vendor error, rate limit, our network) is sent again after these waits
@@ -178,7 +171,7 @@ def _call_once(vendor: str, query: str, base: dict) -> dict:
     try:
         sent = time.time()
         try:
-            vc = adapters.search(vendor, query, max_results=10, live=True)   # live hooks: Tako data cards, Exa live crawl
+            vc = adapters.search(vendor, query, max_results=10, live=True)   # live hook: Tako data cards
             status, error, hits, cost = vc.status, vc.error, vc.hits or [], vc.cost_usd
         except Exception as exc:  # noqa: BLE001
             status, error, hits, cost = "error", str(exc)[:300], [], None
@@ -191,22 +184,16 @@ def _call_once(vendor: str, query: str, base: dict) -> dict:
                    "hits": hits}
 
 
-def collect(items: list[dict], vendor_keys: list[str], *, out_dir: Path, trade_date: date, target: datetime | None,
-            offsets: list[int], close_override: str = "", rotate_wordings: bool = False,
-            per_vendor_concurrency: int = 20) -> Path:
+def collect(items: list[dict], vendor_keys: list[str], *, out_dir: Path, trade_date: date, offsets: list[int],
+            close_override: str = "", rotate_wordings: bool = True, per_vendor_concurrency: int = 20) -> Path:
     close = close_time(trade_date, close_override)
-    target = target or close
-    if any(i["asset"] == "equity" for i in items) and target != close:
-        raise SystemExit("stocks are asked at the close: run stocks and coins as separate jobs when --target "
-                         "is not the close")
     when_day = date_text(close.astimezone(ET))
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = {"trade_date": trade_date.isoformat(), "close": close.isoformat(), "target": target.isoformat(),
-           "offsets": offsets, "vendors": vendor_keys, "when_day": when_day,
-           "when_minute": f"{date_text(target)} {target:%H:%M} UTC", "rotate_wordings": rotate_wordings,
+    cfg = {"trade_date": trade_date.isoformat(), "close": close.isoformat(), "offsets": offsets,
+           "vendors": vendor_keys, "when_day": when_day, "rotate_wordings": rotate_wordings,
            "items": items, "limits": live_limits()}
     (out_dir / "config.json").write_text(json.dumps(cfg, indent=1))
-    print(f"{len(items)} items x {len(vendor_keys)} vendors at +{offsets}s after {target.isoformat()} -> {out_dir}",
+    print(f"{len(items)} items x {len(vendor_keys)} vendors at +{offsets}s after {close.isoformat()} -> {out_dir}",
           flush=True)
 
     raw = open(out_dir / "raw.jsonl", "a")
@@ -227,7 +214,7 @@ def collect(items: list[dict], vendor_keys: list[str], *, out_dir: Path, trade_d
                   flush=True)
 
     for i, off in enumerate(offsets):
-        fire = target.timestamp() + off
+        fire = close.timestamp() + off
         late = time.time() - fire
         if late > 2:
             print(f"+{off}s: {late:.0f}s late, sending anyway", flush=True)
@@ -235,8 +222,8 @@ def collect(items: list[dict], vendor_keys: list[str], *, out_dir: Path, trade_d
             time.sleep(min(wait, 0.05 if wait < 2 else 1))
         jobs = []
         for it in items:
-            tpl = WORDINGS[it["asset"]][i % len(WORDINGS[it["asset"]])] if rotate_wordings else it["query_template"]
-            q = query_for(it, tpl, when_day, target)
+            tpl = WORDINGS[i % len(WORDINGS)] if rotate_wordings else it["query_template"]
+            q = query_for(it, tpl, when_day)
             base = {"offset_s": off, "id": it["id"], "asset": it["asset"], "ticker": it["ticker"], "name": it["name"],
                     "size": it.get("stratum") or it.get("size")}
             jobs += [pools[v].submit(_call, v, q, base) for v in vendor_keys]
