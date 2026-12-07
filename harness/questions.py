@@ -2,13 +2,14 @@
 
 --data accepts:
   hf:<owner>/<name>[@<revision>]   a Hugging Face dataset repo with historical-lookup.jsonl,
-                                    multi-hop-lookup.jsonl and live-lookup.jsonl at its root (the default)
+                                    multi-hop-lookup.jsonl and live-lookup-stocks.jsonl at its root (the default)
   <directory>                       a local folder with the same files
   <file>.jsonl                      one file; each row needs id, question, answer, tolerance and one of
                                     `lookup` (historical | multi_hop), `task` (historical-lookup |
                                     multi-hop-lookup) or `search` (single | multi)
 
-Live filings questions are read from live-filings.jsonl the same way (load_live_filings).
+Live filings questions are read from live-lookup-filings.jsonl the same way (load_live_filings). Each live file
+falls back to its earlier name (live-lookup.jsonl, live-filings.jsonl) when a dataset does not have the new one.
 """
 
 from __future__ import annotations
@@ -20,8 +21,11 @@ from pathlib import Path
 from . import config
 
 TASK_FILES = {task: f"{task}.jsonl" for task in config.CONFIGS}
-LIVE_FILE = "live-lookup.jsonl"
-LIVE_FILINGS_FILE = "live-filings.jsonl"
+LIVE_FILE = "live-lookup-stocks.jsonl"
+LIVE_FILINGS_FILE = "live-lookup-filings.jsonl"
+# Earlier names, read when a dataset does not have the file above.
+LIVE_FILE_OLD = "live-lookup.jsonl"
+LIVE_FILINGS_FILE_OLD = "live-filings.jsonl"
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -34,6 +38,21 @@ def _hf_file(repo: str, filename: str) -> Path:
 
     repo, _, revision = repo.partition("@")
     return Path(hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=revision or None))
+
+
+def _live_path(kind: str, where: str, names: tuple[str, ...]) -> Path:
+    """The first of `names` the dataset has: a Hugging Face repo or a local folder."""
+    if kind == "hf":
+        from huggingface_hub.utils import EntryNotFoundError
+
+        for name in names[:-1]:
+            try:
+                return _hf_file(where, name)
+            except EntryNotFoundError:
+                continue
+        return _hf_file(where, names[-1])
+    found = [Path(where) / n for n in names if (Path(where) / n).exists()]
+    return found[0] if found else Path(where) / names[0]
 
 
 def _source(data: str) -> tuple[str, str]:
@@ -85,7 +104,7 @@ def load_live_items(data: str = "") -> list[dict]:
     if kind == "local" and Path(where).is_file():
         path = Path(where)
     else:
-        path = _hf_file(where, LIVE_FILE) if kind == "hf" else Path(where) / LIVE_FILE
+        path = _live_path(kind, where, (LIVE_FILE, LIVE_FILE_OLD))
     rows = _read_jsonl(path)
     for r in rows:
         if r.get("asset") != "equity":
@@ -102,7 +121,7 @@ def load_live_filings(data: str = "") -> list[dict]:
     if kind == "local" and Path(where).is_file():
         path = Path(where)
     else:
-        path = _hf_file(where, LIVE_FILINGS_FILE) if kind == "hf" else Path(where) / LIVE_FILINGS_FILE
+        path = _live_path(kind, where, (LIVE_FILINGS_FILE, LIVE_FILINGS_FILE_OLD))
     rows = _read_jsonl(path)
     for r in rows:
         missing = [k for k in ("id", "question", "answer", "filed_at") if not r.get(k)]

@@ -13,8 +13,10 @@ No question files are committed to this folder.
 |---|---|---|
 | `historical-lookup.jsonl` | A figure from one company or series: a filing, often read with its earnings call. 2 searches. | `id`, `question`, `answer`, `tolerance` |
 | `multi-hop-lookup.jsonl` | Figures pulled from several companies, quarters or releases into a ranking, trend or comparison. 6 searches. | `id`, `question`, `answer`, `tolerance` |
-| `live-lookup.jsonl` | Stocks queried right after a market moment. | `id`, `asset` (`equity`), `name`, `ticker`, `query_template` |
-| `live-filings.jsonl` | Questions about company filings published the same day. | `id`, `question`, `answer`, `tolerance`, `filed_at` (ISO 8601 with time zone) |
+| `live-lookup-stocks.jsonl` | Stocks queried right after a market moment. | `id`, `asset` (`equity`), `name`, `ticker`, `query_template` |
+| `live-lookup-filings.jsonl` | Questions about company filings published the same day. | `id`, `question`, `answer`, `tolerance`, `filed_at` (ISO 8601 with time zone) |
+
+The harness reads the earlier names, `live-lookup.jsonl` and `live-filings.jsonl`, when a dataset does not have the files above.
 
 A single `.jsonl` file passed with `--data` sets each row's task with `lookup` (`historical` or `multi_hop`). An `answer` may end with `Also accept: ...` (other correct answers) and `Wrong: ...` (likely wrong answers); the judge reads both.
 
