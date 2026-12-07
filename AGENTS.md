@@ -1,6 +1,6 @@
-# AGENTS.md — OB-FinSearch
+# AGENTS.md: OpenFinSearch
 
-Quick navigation guide for coding agents working in `OB-FinSearch`.
+Quick navigation guide for coding agents working in `OpenFinSearch` (formerly `OB-FinSearch`; the Hugging Face datasets and `benchmark.yaml` name keep the old name).
 
 ## Structure (Zero Overlap)
 
