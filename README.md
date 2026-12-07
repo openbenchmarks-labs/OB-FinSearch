@@ -1,10 +1,14 @@
-# OB-FinSearch
+# OpenFinSearch
 
 Open, independent benchmark of web search APIs for financial research agents: which search API helps an agent answer questions about equities and company filings, including live stock closes. The agent, prompt, search budget and grader stay fixed; only the search API changes. Search APIs measured: Brave, Exa, Firecrawl, Keenable, Nimble, Parallel, Perplexity, SERP, Tako, Tavily, TinyFish and You.com.
 
+**Lab:** [labs.openbenchmarks.com/openfinsearch](https://labs.openbenchmarks.com/openfinsearch)
+
 **Public dataset:** [`openbenchmarks/OB-FinSearch`](https://huggingface.co/datasets/openbenchmarks/OB-FinSearch)
 
-Published and maintained by **[OpenBenchmarks Labs](https://openbenchmarks.com)**.
+OpenFinSearch was called OB-FinSearch until December 2026. The Hugging Face datasets keep the `OB-FinSearch` names, and old links to this repository redirect here.
+
+Published and maintained by **[Openbenchmarks Labs](https://openbenchmarks.com)**.
 
 ## Methodology
 
