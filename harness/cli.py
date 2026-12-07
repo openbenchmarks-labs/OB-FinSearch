@@ -8,7 +8,7 @@
   finsearch summary runs/<stamp>                      rebuild summary.md from results.jsonl
   finsearch live-collect --date 2026-10-07 --vendors exa_lite
   finsearch live-grade runs/live/<stamp> --closes keys/   grade against the answer key
-  finsearch live-filings --data live-filings.jsonl --vendors exa_lite,tavily   live filings, graded
+  finsearch live-filings --data live-lookup-filings.jsonl --vendors exa_lite,tavily   live filings, graded
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ def cmd_live_filings(args) -> None:
         args.today = "" if m["today_in_prompt"] == "send date (New York)" else m["today_in_prompt"]
         args.ids = ",".join(m["question_ids"])
     if not args.data:
-        raise SystemExit("--data is required (a live-filings.jsonl file or a folder holding it)")
+        raise SystemExit("--data is required (a live-lookup-filings.jsonl file or a folder holding it)")
     questions = load_live_filings(args.data)
     if args.ids:
         wanted = set(args.ids.split(","))
@@ -200,7 +200,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_live_grade)
 
     p = sub.add_parser("live-filings", help="live filings: ask every vendor each question once, graded")
-    p.add_argument("--data", default="", help="live-filings.jsonl, a folder holding it, or hf:<owner>/<name>[@rev]")
+    p.add_argument("--data", default="", help="live-lookup-filings.jsonl, a folder holding it, or hf:<owner>/<name>[@rev]")
     p.add_argument("--vendors", default="exa_lite")
     p.add_argument("--today", default="", help="date the agent is told is today (default: the New York date of each send)")
     p.add_argument("--ids", default="", help="comma-separated question ids")
