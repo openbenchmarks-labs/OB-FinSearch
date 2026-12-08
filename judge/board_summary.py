@@ -20,6 +20,19 @@ from pathlib import Path
 from harness.live_collect import ERROR_CLASSES, OURS, error_class
 
 AGE_BANDS = ((0, 7200, "under 2 h"), (7200, 21600, "2 to 6 h"), (21600, None, "6 h and over"))   # seconds
+Z95 = 1.959963984540054
+
+
+def wilson_interval(passed: int, n: int) -> tuple[float, float]:
+    """95% Wilson score interval for a binomial proportion."""
+    if n == 0:
+        return 0.0, 1.0
+    p = passed / n
+    z2 = Z95 ** 2
+    denom = 1.0 + z2 / n
+    centre = (p + z2 / (2 * n)) / denom
+    half = Z95 * math.sqrt(p * (1.0 - p) / n + z2 / (4 * n * n)) / denom
+    return round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)
 
 
 def answer_error_class(row: dict) -> str | None:
@@ -43,7 +56,10 @@ def _mean_sd(xs: list[float]) -> tuple[float, float]:
 def compute_summary(rows: list[dict]) -> dict:
     acc: dict = defaultdict(lambda: defaultdict(list))
     per_q: dict = defaultdict(list)
+    q_by_vendor: dict = defaultdict(lambda: defaultdict(set))
     errs: dict = defaultdict(Counter)
+    judge_models: Counter[str] = Counter()
+    judge_fallbacks = 0
     for r in rows:
         cls = answer_error_class(r)
         if cls:
@@ -51,27 +67,51 @@ def compute_summary(rows: list[dict]) -> dict:
                 errs[(task, r["vendor"])][cls] += 1
     graded = [r for r in rows if not r.get("judge_error") and answer_error_class(r) not in OURS]
     for r in graded:
+        served = r.get("judge_served_model") or r.get("judge_model")
+        if served:
+            judge_models[str(served)] += 1
+        if r.get("judge_model") and r.get("judge_served_model") and r["judge_served_model"] != r["judge_model"]:
+            judge_fallbacks += 1
         for task in (r["task"], "all"):
             acc[(task, r["vendor"])][r.get("repeat", 0)].append(_correct(r))
+            q_by_vendor[task][r["vendor"]].add(r["question_id"])
         per_q[(r["task"], r["vendor"], r["question_id"])].append(_correct(r))
+    common_by_task: dict[str, set[str]] = {}
+    unequal_cohorts: dict[str, dict[str, int]] = {}
+    for task, vendor_qs in q_by_vendor.items():
+        sets = list(vendor_qs.values())
+        common_by_task[task] = set.intersection(*sets) if sets else set()
+        if len({frozenset(qs) for qs in sets}) > 1:
+            unequal_cohorts[task] = {v: len(qs) for v, qs in sorted(vendor_qs.items())}
+    common_acc: dict = defaultdict(lambda: defaultdict(list))
+    for r in graded:
+        for task in (r["task"], "all"):
+            if r["question_id"] in common_by_task.get(task, set()):
+                common_acc[(task, r["vendor"])][r.get("repeat", 0)].append(_correct(r))
     cells = []
     for task, vendor in sorted(acc.keys() | errs.keys()):
         reps = acc.get((task, vendor), {})
         e = {c: errs[(task, vendor)][c] for c in ERROR_CLASSES}
         if not reps:   # every answer of the cell failed on our side: no accuracy
             cells.append({"task": task, "vendor": vendor, "questions": 0, "repeats": 0, "accuracy": None, "sd": None,
-                          "ci": None, "flip": None, "n_runs": 0, "errors_by_class": e})
+                          "ci": None, "ci_low": None, "ci_high": None, "common_questions": 0,
+                          "common_accuracy": None, "flip": None, "n_runs": 0, "errors_by_class": e})
             continue
         per_rep = [sum(v) / len(v) for v in reps.values()]
         m, sd = _mean_sd(per_rep)
         n_runs = sum(len(v) for v in reps.values())
-        ci = 1.96 * math.sqrt(m * (1 - m) / n_runs) if n_runs else 0.0
+        passed = sum(1 for v in reps.values() for ok in v if ok)
+        ci_low, ci_high = wilson_interval(passed, n_runs)
+        ci = round((ci_high - ci_low) / 2, 6)
+        c_reps = common_acc.get((task, vendor), {})
+        common_m = _mean_sd([sum(v) / len(v) for v in c_reps.values()])[0] if c_reps else None
         qs = [v for k, v in per_q.items() if k[1] == vendor and (task == "all" or k[0] == task)]
         multi = [v for v in qs if len(v) > 1]
         flip = sum(1 for v in multi if len(set(v)) > 1) / max(1, len(multi))
         cells.append({"task": task, "vendor": vendor, "questions": max(len(v) for v in reps.values()),
-                      "repeats": len(reps), "accuracy": m, "sd": sd, "ci": ci, "flip": flip, "n_runs": n_runs,
-                      "errors_by_class": e})
+                      "repeats": len(reps), "accuracy": m, "sd": sd, "ci": ci, "ci_low": ci_low, "ci_high": ci_high,
+                      "common_questions": len(common_by_task.get(task, set())), "common_accuracy": common_m,
+                      "flip": flip, "n_runs": n_runs, "errors_by_class": e})
     by_age: dict = defaultdict(list)
     for r in graded:
         if r.get("age_s") is not None:
@@ -91,6 +131,8 @@ def compute_summary(rows: list[dict]) -> dict:
     return {"cells": cells, "age": age, "cost": dict(cost), "excluded_cost": dict(excluded_cost),
             "usage": usage_summary(rows), "n_rows": len(rows),
             "n_graded": len(graded), "judge_errors": sum(1 for r in rows if r.get("judge_error")),
+            "judge_models": dict(sorted(judge_models.items())), "judge_fallbacks": judge_fallbacks,
+            "unequal_cohorts": unequal_cohorts,
             "vendor_errors": sum(1 for r in rows if answer_error_class(r)),
             "left_out_ours": sum(1 for r in rows if answer_error_class(r) in OURS)}
 
@@ -168,7 +210,7 @@ def read_rows(out_dir: Path) -> list[dict]:
 def write_summary(out_dir: Path) -> Path:
     s = compute_summary(read_rows(out_dir))
     lines = ["# Finance search run", "", f"Run directory: `{out_dir}`", "",
-             "Accuracy is the mean over repeats; SD is across repeats; the 95% CI uses all graded runs. "
+             "Accuracy is the mean over repeats; SD is across repeats; the 95% CI is the Wilson interval over all graded runs. "
              "Flip rate is the share of questions with different verdicts across repeats. Every search failed counts "
              "answers by the cause of the last failed call: local / account / rate limit (left out of accuracy) / "
              "vendor (counted wrong).", "",
@@ -180,7 +222,11 @@ def write_summary(out_dir: Path) -> Path:
             lines.append(f"| {c['task']} | {c['vendor']} | 0 | 0 | - | - | - | - | {failed} |")
             continue
         lines.append(f"| {c['task']} | {c['vendor']} | {c['questions']} | {c['repeats']} | {c['accuracy']:.1%} | "
-                     f"{c['sd'] * 100:.1f} pts | ±{c['ci'] * 100:.1f} pts | {c['flip']:.0%} | {failed} |")
+                     f"{c['sd'] * 100:.1f} pts | [{c['ci_low']:.1%}, {c['ci_high']:.1%}] | {c['flip']:.0%} | {failed} |")
+    if s["unequal_cohorts"]:
+        lines += ["", f"Note: unequal graded question sets across vendors: {json.dumps(s['unequal_cohorts'])}."]
+    if s["judge_models"] or s["judge_fallbacks"]:
+        lines += ["", f"Judge models served: {json.dumps(s['judge_models'])}; server-side fallbacks: {s['judge_fallbacks']}."]
     if s["age"]:
         lines += ["", "## Accuracy by filing age", "", "| Vendor | Filing age | Answers | Accuracy |", "|---|---|---|---|"]
         lines += [f"| {a['vendor']} | {a['band']} | {a['n']} | {a['accuracy']:.1%} |" for a in s["age"]]
