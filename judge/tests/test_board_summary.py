@@ -85,3 +85,29 @@ def test_every_search_failed_is_left_out_when_ours_and_wrong_when_the_vendors(ta
     assert cell["accuracy"] == (0.5 if counted_wrong else 1.0)
     assert cell["errors_by_class"] == {k: int(k == cls) for k in ("local", "account", "rate_limit", "vendor")}
     assert s["n_graded"] == (2 if counted_wrong else 1)
+
+
+def test_wilson_ci_does_not_collapse_at_perfect_or_zero_accuracy():
+    rows = [row("a", "x", 0, True), row("b", "x", 0, True), row("c", "x", 0, True)]
+    cell = next(c for c in compute_summary(rows)["cells"] if c["task"] == "historical-lookup")
+    assert cell["accuracy"] == 1.0
+    assert cell["ci_high"] == 1.0
+    assert cell["ci_low"] < 0.5
+    assert cell["ci"] > 0.0
+
+
+def test_judge_fallback_tracking_and_unequal_cohort_reporting():
+    rows = [
+        row("q1", "a", 0, True, judge_model="claude-opus-5-5", judge_served_model="claude-opus-5-5"),
+        row("q2", "a", 0, False, judge_model="claude-opus-5-5", judge_served_model="claude-sonnet-5-5"),
+        row("q1", "b", 0, True, judge_model="claude-opus-5-5", judge_served_model="claude-opus-5-5"),
+    ]
+    s = compute_summary(rows)
+    assert s["judge_models"] == {"claude-opus-5-5": 2, "claude-sonnet-5-5": 1}
+    assert s["judge_fallbacks"] == 1
+    assert s["unequal_cohorts"] == {"historical-lookup": {"a": 2, "b": 1}, "all": {"a": 2, "b": 1}}
+    by_vendor = {c["vendor"]: c for c in s["cells"] if c["task"] == "historical-lookup"}
+    assert by_vendor["a"]["accuracy"] == 0.5
+    assert by_vendor["a"]["common_questions"] == 1
+    assert by_vendor["a"]["common_accuracy"] == 1.0
+    assert by_vendor["b"]["common_accuracy"] == 1.0
