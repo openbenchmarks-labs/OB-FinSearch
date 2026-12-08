@@ -134,6 +134,7 @@ class RunResult:
                               # and our connection setup are left out
     elapsed_ms: int = 0       # clock time of the whole run, backoff and sequential calls included
     turn_usage: list[dict[str, int]] = field(default_factory=list)
+    turn_llm_ms: list[int] = field(default_factory=list)   # model time per turn, without rate-limit backoff
     input_tokens: int = 0
     output_tokens: int = 0
     reasoning_tokens: int = 0
@@ -277,6 +278,7 @@ def run_agent(
         run.llm_ms += int((time.perf_counter() - t0) * 1000) - waited_ms
         run.model_wait_ms += waited_ms
         turn_llm_ms = int((time.perf_counter() - t0) * 1000) - waited_ms
+        run.turn_llm_ms.append(turn_llm_ms)
         run.turns += 1
         served = _get(response, "model")
         if served and served not in run.served_model:

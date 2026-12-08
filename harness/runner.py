@@ -25,8 +25,8 @@ from .agent import run_agent
 from .model_client import agent_client
 
 
-def check_env(vendor_keys: list[str]) -> None:
-    judge_keys = ["ANTHROPIC_API_KEY"] if needs_api_key() else []
+def check_env(vendor_keys: list[str], grade: bool = True) -> None:
+    judge_keys = ["ANTHROPIC_API_KEY"] if grade and needs_api_key() else []
     missing = [k for k in ["OPENAI_API_KEY", *judge_keys, *adapters.required_env(vendor_keys)]
                if not os.environ.get(k, "").strip()]
     if missing:
@@ -60,7 +60,8 @@ def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str
 
 def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats: int, mode: str, today: str,
         data_label: str, single_concurrency: int = 64, multi_concurrency: int = 32,
-        retry_vendor_errors: bool = False, warm: bool = True) -> Path:
+        retry_vendor_errors: bool = False, warm: bool = True, grade: bool = True) -> Path:
+    """grade=False (latency runs) skips the judge: rows carry judge_error 'not graded' and `rejudge` grades them later."""
     setup = config.class_setup(mode)
     manifest_path = out_dir / "manifest.json"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -85,7 +86,7 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats
     print(f"{len(questions)} questions x {len(vendor_keys)} vendors x {repeats} repeats -> {len(jobs)} runs to do "
           f"({len(done)} done) -> {out_dir}", flush=True)
 
-    model_client, grader = agent_client(), judge_client()
+    model_client, grader = agent_client(), (judge_client() if grade else None)
     lock = threading.Lock()
     if jobs and warm:
         warm_up(sorted({job[1] for job in jobs}))
@@ -101,6 +102,8 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats
                     "area": q.get("area", ""), "question": q["question"], "reference_answer": q["answer"],
                     "tolerance": q.get("tolerance", "")})
         try:
+            if not grade:
+                raise RuntimeError("not graded (--no-judge)")
             row.update(judge(grader, q, result.answer))
         except Exception as exc:  # noqa: BLE001 - keep the paid agent run; re-grade later with `rejudge`
             row.update({"correct": False, "reason": "", "judge_error": f"{type(exc).__name__}: {exc}"[:500]})

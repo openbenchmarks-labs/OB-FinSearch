@@ -6,6 +6,7 @@
   finsearch run --resume runs/<stamp> --retry-vendor-errors   also re-run answers whose every search failed
   finsearch rejudge runs/<stamp> [--ids a,b]          re-grade failed judge calls (or given questions)
   finsearch summary runs/<stamp>                      rebuild summary.md from results.jsonl
+  finsearch latency --vendors exa_lite,tavily --ids a,b   each vendor on its own, one call in flight -> latency.md
   finsearch live-collect --date 2026-10-07 --vendors exa_lite
   finsearch live-grade runs/live/<stamp> --closes keys/   grade against the answer key
   finsearch live-filings --data live-lookup-filings.jsonl --vendors exa_lite,tavily   live filings, graded
@@ -60,11 +61,32 @@ def cmd_run(args) -> None:
     if args.limit:
         questions = [q for cls in ("single", "multi") for q in [x for x in questions if x["search"] == cls][: args.limit]]
     keys = _vendor_list(args.vendors)
-    check_env(keys)
+    check_env(keys, grade=not args.no_judge)
     run(questions, keys, out_dir=out_dir, repeats=args.repeats, mode=args.mode, today=args.today,
         data_label=args.data or f"hf:{config.DATASET_REPO}",
         single_concurrency=args.single_concurrency, multi_concurrency=args.multi_concurrency,
-        retry_vendor_errors=args.retry_vendor_errors, warm=not args.no_warm_up)
+        retry_vendor_errors=args.retry_vendor_errors, warm=not args.no_warm_up, grade=not args.no_judge)
+
+
+def cmd_latency(args) -> None:
+    from .latency import run_pass, write_latency
+    from .questions import load_questions
+    from .runner import check_env
+
+    out_dir = Path(args.out) if args.out else Path("runs/latency") / time.strftime("%Y%m%d-%H%M%S")
+    keys = _vendor_list(args.vendors)
+    if args.summary_only:
+        print(write_latency(out_dir, keys).read_text())
+        return
+    questions = load_questions(args.data, tuple(t for t in args.tasks.split(",") if t))
+    if args.ids:
+        wanted = set(args.ids.split(","))
+        questions = [q for q in questions if q["id"] in wanted]
+    if not questions:
+        raise SystemExit("no questions selected")
+    check_env(keys, grade=False)
+    run_pass(questions, keys, out_dir=out_dir, mode=args.mode, today=args.today,
+             data_label=args.data or f"hf:{config.DATASET_REPO}")
 
 
 def cmd_rejudge(args) -> None:
@@ -169,7 +191,20 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--single-concurrency", type=int, default=64)
     p.add_argument("--multi-concurrency", type=int, default=32)
     p.add_argument("--no-warm-up", action="store_true", help="skip the untimed warm-up search per vendor")
+    p.add_argument("--no-judge", action="store_true",
+                   help="don't grade the answers; rows carry judge_error 'not graded' and `rejudge` grades them later")
     p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("latency", help="latency pass: each vendor on its own, one call in flight, not graded")
+    p.add_argument("--data", default="", help="as for run (default hf:" + config.DATASET_REPO + ")")
+    p.add_argument("--tasks", default="historical-lookup,multi-hop-lookup")
+    p.add_argument("--vendors", required=True, help="comma-separated; they run one after another")
+    p.add_argument("--ids", default="", help="comma-separated question ids (default: every question of --tasks)")
+    p.add_argument("--mode", choices=sorted(config.BUDGETS), default="search")
+    p.add_argument("--today", default=config.DEFAULT_TODAY, help="date the agent is told is today")
+    p.add_argument("--out", default="", help="pass directory (default runs/latency/<stamp>); an existing one continues")
+    p.add_argument("--summary-only", action="store_true", help="rebuild latency.md for --out without running anything")
+    p.set_defaults(fn=cmd_latency)
 
     p = sub.add_parser("rejudge", help="re-grade a run")
     p.add_argument("run_dir")
