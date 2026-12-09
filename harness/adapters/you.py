@@ -62,7 +62,7 @@ def knowledge_hits(payload: Any) -> list[dict[str, Any]]:
         snippet = " ".join(p for p in parts if p)
         if snippet:
             hits.append({"url": f"{KNOWLEDGE_URL}/{i}", "title": str(item.get("title") or "You.com knowledge"),
-                         "snippet": snippet[:4000],
+                         "snippet": snippet,
                          "metadata": {"kind": "knowledge", "type": item.get("type"), "as_of": item.get("as_of"),
                                       "attribution": item.get("attribution")}})
     return hits
