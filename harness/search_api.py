@@ -111,7 +111,8 @@ def json_headers(**extra: str) -> dict[str, str]:
 
 
 def hit(url: Any, title: Any, snippet: Any, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"url": str(url or ""), "title": str(title or ""), "snippet": str(snippet or "")[:4000],
+    """One search result as the agent sees it. The snippet is passed whole: no length cut."""
+    return {"url": str(url or ""), "title": str(title or ""), "snippet": str(snippet or ""),
             "metadata": metadata or {}}
 
 
